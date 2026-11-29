@@ -10,7 +10,7 @@ use crate::i18n::Lang;
 use crate::pages::diagnostics::DiagnosticsState;
 use crate::pages::overview::OverviewState;
 use crate::pages::projects::ProjectsState;
-use crate::pages::sdk::SdkPageState;
+use crate::pages::sdk::{SdkPageState, VersionTab};
 use crate::pages::settings::SettingsState;
 use crate::pages::{diagnostics, onboarding, overview, projects, sdk, settings};
 use crate::prefs::{GuiLang, GuiPrefs, GuiThemeMode, density, set_density};
@@ -460,6 +460,75 @@ impl GuiApp {
         self.overview.refreshing = true;
         self.overview.sizes_loading = true;
         spawn_task(self.tx.clone(), TaskId::OverviewRefresh);
+    }
+
+    /// SDK 管理页手动刷新：重拉注册列表、本地版本、当前选中 SDK 占用，并刷新当前远程页签
+    pub fn refresh_sdk_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sdk_page.refreshing || self.sdk_page.busy {
+            return;
+        }
+        self.sdk_page.keyword.clear();
+        self.sdk_page.search.update(cx, |s, cx| s.set_value("", window, cx));
+        if let Some(rows) = &self.sdk_rows {
+            self.sdk_page.reconcile_rows(rows, None);
+        }
+        self.sdk_page.refreshing = true;
+        let selected = self.selected_sdk_name();
+        self.dispatch(TaskId::SdkPageRefresh { selected }, cx);
+    }
+
+    /// 当前选中 SDK 名称
+    fn selected_sdk_name(&self) -> Option<String> {
+        self.sdk_page
+            .selected
+            .and_then(|i| self.sdk_rows.as_ref().and_then(|rows| rows.get(i)))
+            .map(|it| it.name.clone())
+    }
+
+    /// 应用概览刷新返回的行与存储统计
+    fn apply_overview_data(&mut self, data: crate::data::OverviewData, window: &mut Window, cx: &mut Context<Self>) {
+        self.overview.total_size = data.total_size;
+        self.overview.init_ok = data.init_ok;
+        self.overview.sizes = data.sizes.into_iter().collect();
+        self.sdk_page.selected_size = None;
+        let previous = self.selected_sdk_name();
+        self.replace_sdk_rows(data.rows, previous, window, cx);
+    }
+
+    /// 替换 SDK 行数据，并按 SDK 名称恢复选中项与分页
+    fn replace_sdk_rows(
+        &mut self,
+        rows: Vec<crate::data::SdkListItem>,
+        previous: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sdk_rows = Some(rows);
+        if let Some(rows) = &self.sdk_rows {
+            self.sdk_page.reconcile_rows(rows, previous.as_deref());
+        }
+        self.sync_tray_switch();
+        self.on_sdk_rows_ready(window, cx);
+    }
+
+    /// SDK 页刷新完成后，若当前在远程页签则同步重拉选中 SDK 的远程版本
+    fn refresh_sdk_remote_after_page_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.active != Page::Sdk || self.sdk_page.version_tab != VersionTab::Remote {
+            return;
+        }
+        let target = self.selected_sdk_name().filter(|name| {
+            self.sdk_rows
+                .as_ref()
+                .and_then(|rows| rows.iter().find(|it| it.name == *name))
+                .is_some_and(|it| it.has_version_url)
+        });
+        if let Some(name) = target {
+            self.sdk_page.remote_loading = true;
+            self.dispatch(TaskId::SdkRemoteList { name }, cx);
+        } else {
+            self.sdk_page.remote_loading = false;
+            self.sdk_page.remote = Some(Vec::new());
+        }
     }
 
     /// 概览刷新结束后补跑在途期间登记的刷新（多次请求合并为一次）
@@ -1046,12 +1115,7 @@ impl GuiApp {
                 Ok(data) => {
                     self.overview.refreshing = false;
                     self.overview.sizes_loading = false;
-                    self.overview.total_size = data.total_size;
-                    self.overview.init_ok = data.init_ok;
-                    self.overview.sizes = data.sizes.into_iter().collect();
-                    self.sdk_rows = Some(data.rows);
-                    self.sync_tray_switch();
-                    self.on_sdk_rows_ready(window, cx);
+                    self.apply_overview_data(data, window, cx);
                     self.flush_overview_pending();
                 }
                 Err(e) => {
@@ -1062,13 +1126,52 @@ impl GuiApp {
                 }
             },
             GuiEvent::Task {
+                id: TaskId::SdkPageRefresh { .. },
+                outcome: TaskOutcome::SdkPage(result),
+            } => {
+                self.sdk_page.refreshing = false;
+                if let Ok((rows, selected_size)) = result {
+                    self.replace_sdk_rows(rows, None, window, cx);
+                    let current = self.selected_sdk_name();
+                    let installed = current.as_ref().is_some_and(|name| {
+                        self.sdk_rows
+                            .as_ref()
+                            .is_some_and(|rows| rows.iter().any(|it| it.name == *name && it.installed))
+                    });
+                    match selected_size {
+                        Some((name, size)) if current.as_deref() == Some(name.as_str()) => {
+                            self.sdk_page.selected_size = Some((name, size));
+                        }
+                        _ if installed => {
+                            self.sdk_page.selected_size = None;
+                            if let Some(name) = current {
+                                self.dispatch(TaskId::SdkSizeRefresh { name }, cx);
+                            }
+                        }
+                        _ => self.sdk_page.selected_size = None,
+                    }
+                    self.refresh_sdk_remote_after_page_refresh(cx);
+                    let msg = self.lang.sdk.toast_refreshed.to_string();
+                    self.notify_success(msg, window, cx);
+                }
+            }
+            GuiEvent::Task {
+                outcome: TaskOutcome::SdkSize(result),
+                ..
+            } => {
+                if let Ok((name, size)) = result
+                    && self.selected_sdk_name().as_deref() == Some(name.as_str())
+                {
+                    self.sdk_page.selected_size = Some((name, size));
+                }
+            }
+            GuiEvent::Task {
                 id: TaskId::SdkListRefresh,
                 outcome: TaskOutcome::SdkList(result),
             } => match result {
                 Ok(items) => {
-                    self.sdk_rows = Some(items);
-                    self.sync_tray_switch();
-                    self.on_sdk_rows_ready(window, cx);
+                    let previous = self.selected_sdk_name();
+                    self.replace_sdk_rows(items, previous, window, cx);
                 }
                 Err(e) => self.notify_error(e, window, cx),
             },

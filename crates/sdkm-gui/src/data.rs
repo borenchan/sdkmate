@@ -21,6 +21,10 @@ use tokio::task::spawn_blocking;
 pub enum TaskId {
     /// 概览页数据刷新
     OverviewRefresh,
+    /// SDK 管理页手动刷新（注册列表 + 本地版本 + 当前选中 SDK 占用）
+    SdkPageRefresh { selected: Option<String> },
+    /// SDK 管理页：刷新单个 SDK 的占用空间（选中项变化后补拉）
+    SdkSizeRefresh { name: String },
     /// SDK 管理页：注册 SDK 列表（含本地版本列表）
     SdkListRefresh,
     /// SDK 管理页：单 SDK 远程版本列表
@@ -122,6 +126,10 @@ pub enum TaskOutcome {
     Overview(Result<OverviewData, String>),
     /// 注册 SDK 列表
     SdkList(Result<Vec<SdkListItem>, String>),
+    /// SDK 管理页刷新结果（行 + 当前选中 SDK 占用）
+    SdkPage(Result<(Vec<SdkListItem>, Option<(String, u64)>), String>),
+    /// 单个 SDK 占用空间
+    SdkSize(Result<(String, u64), String>),
     /// 远程版本列表
     RemoteList { result: Result<Vec<RemoteItem>, String> },
     /// 安装解析结果（fuzzy=true 需 UI 确认后再执行安装）
@@ -340,6 +348,8 @@ async fn build_outcome(
                 TaskId::PickImportDir { .. } => Some(TaskOutcome::ImportDirPicked(None)),
                 TaskId::SdkSourcesLoad | TaskId::SdkSourcesReload => Some(TaskOutcome::Failed),
                 TaskId::OverviewRefresh => Some(TaskOutcome::Overview(Err(format!("{e:#}")))),
+                TaskId::SdkPageRefresh { .. } => Some(TaskOutcome::SdkPage(Err(format!("{e:#}")))),
+                TaskId::SdkSizeRefresh { .. } => Some(TaskOutcome::SdkSize(Err(format!("{e:#}")))),
                 TaskId::SdkListRefresh => Some(TaskOutcome::SdkList(Err(format!("{e:#}")))),
                 TaskId::SdkRemoteList { .. } => Some(TaskOutcome::RemoteList {
                     result: Err(format!("{e:#}")),
@@ -371,6 +381,32 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
                 .map_err(|e| format!("{e}"))
                 .and_then(|r| r.map_err(|e| format!("{e:#}")));
             Ok(TaskOutcome::Overview(data))
+        }
+        TaskId::SdkPageRefresh { selected } => {
+            // SDK 页只刷新行数据与当前选中 SDK 的体积，不做全量占用扫描
+            let data = spawn_blocking(move || {
+                let rows = collect_sdk_rows(&manager)?;
+                let selected_size = match selected {
+                    Some(name) if rows.iter().any(|r| r.name == name && r.installed) => {
+                        let size = sdk_size(&name)?;
+                        Some((name, size))
+                    }
+                    _ => None,
+                };
+                Ok::<_, anyhow::Error>((rows, selected_size))
+            })
+            .await
+            .map_err(|e| format!("{e}"))
+            .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            Ok(TaskOutcome::SdkPage(data))
+        }
+        TaskId::SdkSizeRefresh { name } => {
+            let task_name = name.clone();
+            let data = spawn_blocking(move || sdk_size(&task_name))
+                .await
+                .map_err(|e| format!("{e}"))
+                .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            Ok(TaskOutcome::SdkSize(data.map(|size| (name, size))))
         }
         // ── SDK 列表（与概览页共用数据源）──
         TaskId::SdkListRefresh => {
@@ -863,6 +899,19 @@ fn collect_sdk_rows(manager: &SdkManager) -> anyhow::Result<Vec<SdkListItem>> {
     // 与 CLI ls 一致：已安装的排前面
     rows.sort_by(|a, b| b.installed.cmp(&a.installed).then_with(|| a.name.cmp(&b.name)));
     Ok(rows)
+}
+
+/// 单个 SDK 的占用空间（仅用于 SDK 管理页选中详情）
+fn sdk_size(name: &str) -> anyhow::Result<u64> {
+    let dir = sdkm_util::path::get_installed_sdks_dir()?.join(name);
+    if !dir.is_dir() {
+        return Ok(0);
+    }
+    let mut cache = sdkm_core::size_cache::SizeCache::load();
+    cache.prune();
+    let size = cache.resolve(&dir);
+    cache.save();
+    Ok(size)
 }
 
 /// 概览数据包收集（SDK 行 + SizeCache 尺寸 + 初始化状态）
