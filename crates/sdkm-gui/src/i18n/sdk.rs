@@ -32,8 +32,6 @@ pub struct SdkLang {
     pub toast_imported: &'static str,
     pub toast_sdk_added: &'static str,
     pub toast_sdk_removed: &'static str,
-    pub refreshing: &'static str,
-    pub toast_refreshed: &'static str,
     pub remote_empty: &'static str,
     pub remote_empty_desc: &'static str,
     pub local_empty: &'static str,
@@ -147,8 +145,6 @@ pub const ZH: SdkLang = SdkLang {
     toast_imported: "已导入 {name} {version}",
     toast_sdk_added: "已添加自定义 SDK {name}",
     toast_sdk_removed: "已移除 SDK {name}",
-    refreshing: "正在刷新...",
-    toast_refreshed: "已刷新",
 };
 
 /// English
@@ -223,6 +219,4 @@ pub const EN: SdkLang = SdkLang {
     toast_imported: "Imported {name} {version}",
     toast_sdk_added: "Custom SDK {name} added",
     toast_sdk_removed: "SDK {name} removed",
-    refreshing: "Refreshing...",
-    toast_refreshed: "Refreshed",
 };

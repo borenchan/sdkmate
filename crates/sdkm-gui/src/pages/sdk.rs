@@ -61,12 +61,8 @@ pub struct SdkPageState {
     pub remote: Option<Vec<RemoteItem>>,
     /// 远程列表加载中
     pub remote_loading: bool,
-    /// 手动刷新得到的当前选中 SDK 占用（不覆盖概览统计）
-    pub selected_size: Option<(String, u64)>,
     /// 操作执行中（禁用冲突按钮）
     pub busy: bool,
-    /// 手动刷新页面数据中（按钮显示 loading）
-    pub refreshing: bool,
     /// 网络解析中（只禁用安装入口，不禁用其他操作）
     pub resolving: bool,
     /// 导入本地版本：目录选择中（禁用导入按钮，避免叠加系统弹窗）
@@ -94,9 +90,7 @@ impl SdkPageState {
             version_tab: VersionTab::Local,
             remote: None,
             remote_loading: false,
-            selected_size: None,
             busy: false,
-            refreshing: false,
             resolving: false,
             import_picking: false,
             import_sdk: None,
@@ -140,32 +134,6 @@ impl SdkPageState {
             .collect()
     }
 
-    /// 刷新后按 SDK 名称恢复选中项；原选中项不存在时回到当前筛选下的第一项
-    pub fn reconcile_rows(&mut self, rows: &[SdkListItem], previous: Option<&str>) {
-        let visible = self.filtered(rows);
-        if visible.is_empty() {
-            self.selected = None;
-            self.page = 0;
-            self.remote = None;
-            self.remote_loading = false;
-            self.remote_keyword.clear();
-            return;
-        }
-        let position = previous
-            .and_then(|name| visible.iter().position(|(_, it)| it.name == name))
-            .unwrap_or(0);
-        let selected = visible[position].0;
-        let changed = self.selected != Some(selected);
-        self.selected = Some(selected);
-        self.page = position / PAGE_SIZE;
-        if changed {
-            self.remote = None;
-            self.remote_loading = false;
-            self.remote_keyword.clear();
-            self.remote_page = 0;
-        }
-    }
-
     fn count(&self, rows: Option<&Vec<SdkListItem>>, f: SdkFilter) -> usize {
         rows.map(|rows| {
             rows.iter()
@@ -202,11 +170,11 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
             BtnVariant::Ghost,
             BtnSize::Medium,
             "",
-            (!app.sdk_page.refreshing).then_some(IconName::RefreshCw),
-            app.sdk_page.busy || app.sdk_page.refreshing,
-            app.sdk_page.refreshing,
-            cx.listener(|app, _, window, cx| {
-                app.refresh_sdk_page(window, cx);
+            Some(IconName::RefreshCw),
+            false,
+            app.sdk_page.busy,
+            cx.listener(|app, _, _, cx| {
+                app.dispatch(TaskId::SdkListRefresh, cx);
             }),
             cx,
         ))
@@ -234,80 +202,52 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
         .flex_1()
         .min_w_0()
         .child(chips)
-        .child(
-            div()
-                .relative()
+        .child(match app.sdk_rows.as_ref() {
+            None => v_flex()
                 .flex_1()
-                .min_h_0()
-                .child(match app.sdk_rows.as_ref() {
-                    None => v_flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            h_flex().gap_2().items_center().child(Spinner::new().small()).child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child(t.common.loading.to_string()),
-                            ),
-                        )
-                        .into_any_element(),
-                    Some(rows) if state.filtered(rows).is_empty() => {
-                        empty_state(IconName::SearchX, t.common.empty_list, t.sdk.search_placeholder, cx)
-                            .into_any_element()
-                    }
-                    Some(rows) => {
-                        let filtered = state.filtered(rows);
-                        let total = filtered.len();
-                        let pages = total.div_ceil(PAGE_SIZE).max(1);
-                        let page = state.page.min(pages - 1);
-                        let start = page * PAGE_SIZE;
-                        let slice = &filtered[start..(start + PAGE_SIZE).min(total)];
-                        v_flex()
-                            .gap_2()
-                            .child(sdk_table(app, slice, SdkTableAction::Select, cx))
-                            .when(pages > 1, |el| {
-                                el.child(crate::components::pager(
-                                    "sdk-pager",
-                                    page,
-                                    pages,
-                                    t.common.btn_prev,
-                                    t.common.btn_next,
-                                    cx,
-                                    |app, cx| {
-                                        app.sdk_page.page = app.sdk_page.page.saturating_sub(1);
-                                        cx.notify();
-                                    },
-                                    |app, cx| {
-                                        app.sdk_page.page += 1;
-                                        cx.notify();
-                                    },
-                                ))
-                            })
-                            .into_any_element()
-                    }
-                })
-                .when(app.sdk_page.refreshing && app.sdk_rows.is_some(), |el| {
-                    el.child(
-                        v_flex()
-                            .absolute()
-                            .inset_0()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(8.))
-                            .bg(theme.popover)
-                            .child(
-                                h_flex().gap_2().items_center().child(Spinner::new().small()).child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .child(t.sdk.refreshing.to_string()),
-                                ),
-                            ),
-                    )
-                }),
-        );
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(t.common.loading.to_string()),
+                )
+                .into_any_element(),
+            Some(rows) if state.filtered(rows).is_empty() => {
+                empty_state(IconName::SearchX, t.common.empty_list, t.sdk.search_placeholder, cx).into_any_element()
+            }
+            Some(rows) => {
+                let filtered = state.filtered(rows);
+                let total = filtered.len();
+                let pages = total.div_ceil(PAGE_SIZE).max(1);
+                let page = state.page.min(pages - 1);
+                let start = page * PAGE_SIZE;
+                let slice = &filtered[start..(start + PAGE_SIZE).min(total)];
+                v_flex()
+                    .gap_2()
+                    .child(sdk_table(app, slice, SdkTableAction::Select, cx))
+                    .when(pages > 1, |el| {
+                        el.child(crate::components::pager(
+                            "sdk-pager",
+                            page,
+                            pages,
+                            t.common.btn_prev,
+                            t.common.btn_next,
+                            cx,
+                            |app, cx| {
+                                app.sdk_page.page = app.sdk_page.page.saturating_sub(1);
+                                cx.notify();
+                            },
+                            |app, cx| {
+                                app.sdk_page.page += 1;
+                                cx.notify();
+                            },
+                        ))
+                    })
+                    .into_any_element()
+            }
+        });
 
     // ── 右详情 ──
     let detail_card = card("sdk-detail", cx)
@@ -487,16 +427,13 @@ fn sdk_detail(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyElemen
             ),
     );
 
-    // ── 本地版本数 / 占用空间（优先使用手动刷新结果，否则回退概览缓存）──
+    // ── 本地版本数 / 占用空间（size 经 SizeCache，OverviewRefresh 已算好缓存）──
     let disk = app
-        .sdk_page
-        .selected_size
-        .as_ref()
-        .filter(|(name, _)| name == &it.name)
-        .map(|(_, size)| *size)
-        .or_else(|| app.overview.sizes.get(&it.name).copied())
-        .filter(|size| *size > 0)
-        .map(fmt_bytes)
+        .overview
+        .sizes
+        .get(&it.name)
+        .filter(|sz| **sz > 0)
+        .map(|sz| fmt_bytes(*sz))
         .unwrap_or_else(|| "—".into());
     col = col.child(
         h_flex()
