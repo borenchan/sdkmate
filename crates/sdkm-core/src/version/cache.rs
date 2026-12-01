@@ -1,6 +1,7 @@
 // 版本数据缓存 + 网络获取(无 SDK 语义,纯传输层)
 
 use crate::config::NetworkConfig;
+use crate::probe::{probe_parallel, url_host};
 use crate::report::EventSink;
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
@@ -63,6 +64,8 @@ const LAST_RESORT_ATTEMPTS: u32 = 2;
 /// connect_timeout 只管 TCP 建连，黑洞源可能在建连后长时间不发响应头；
 /// 有候选/备源时不该为一个源等到 connect_timeout(默认 30s) 才切换。
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
+/// 并行竞速胜出后的响应体读取上限（版本列表可达数 MB）
+const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 缓存优先的版本数据获取,带 TTL 与 API 兜底。
 ///
@@ -105,7 +108,7 @@ pub async fn fetch_version_data(
     } else {
         LAST_RESORT_ATTEMPTS
     };
-    let primary_result = try_candidates(
+    let primary_result = fetch_from_candidates(
         client,
         &primary_candidates,
         headers.clone(),
@@ -143,7 +146,7 @@ pub async fn fetch_version_data(
         } else {
             LAST_RESORT_ATTEMPTS
         };
-        let secondary_result = try_candidates(
+        let secondary_result = fetch_from_candidates(
             client,
             secondary_candidates,
             headers,
@@ -193,7 +196,7 @@ fn with_github_token_if_api(
     url: &str,
     network: &NetworkConfig,
 ) -> Option<HashMap<String, String>> {
-    let Some(token) = network.github_token.as_deref().filter(|t| !t.is_empty()) else {
+    let Some(token) = network.github_token.as_deref().filter(|t| !t.trim().is_empty()) else {
         return headers;
     };
     if !url::Url::parse(url).is_ok_and(|u| u.host_str() == Some("api.github.com")) {
@@ -203,6 +206,89 @@ fn with_github_token_if_api(
         .get_or_insert_with(HashMap::new)
         .insert("Authorization".to_string(), format!("Bearer {}", token));
     headers
+}
+
+/// 候选组拉取：多候选并行竞速取首个成功，单候选走带重试的顺序请求。
+#[allow(clippy::too_many_arguments)] // 传输层管线参数天然多（client/候选/头/标签/sink/network/预算），打包反而模糊
+async fn fetch_from_candidates(
+    client: &Client,
+    candidates: &[String],
+    headers: Option<HashMap<String, String>>,
+    sdk_label: &str,
+    source_label: &str,
+    sink: &dyn EventSink,
+    network: &NetworkConfig,
+    single_attempts: u32,
+) -> Result<String> {
+    if candidates.len() <= 1 {
+        return try_candidates(
+            client,
+            candidates,
+            headers,
+            sdk_label,
+            source_label,
+            sink,
+            network,
+            single_attempts,
+        )
+        .await;
+    }
+
+    let per_url_headers: Vec<Option<HashMap<String, String>>> = candidates
+        .iter()
+        .map(|url| with_github_token_if_api(headers.clone(), url, network))
+        .collect();
+    let per_url_headers = std::sync::Arc::new(per_url_headers);
+    let client = client.clone();
+    let results = probe_parallel(candidates, true, move |idx, url| {
+        let client = client.clone();
+        let headers = per_url_headers[idx].clone();
+        async move { fetch_body_once(&client, &url, headers).await }
+    })
+    .await;
+
+    let mut last_err = None;
+    for (idx, result) in results {
+        match result {
+            Ok(body) => return Ok(body),
+            Err(e) => {
+                sink.warning(format!(
+                    "[{}] {} source {} failed: {}",
+                    sdk_label,
+                    source_label,
+                    url_host(&candidates[idx]),
+                    truncate(&e.to_string(), 160)
+                ));
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err
+        .unwrap_or_else(|| anyhow::anyhow!("[{}] {} source has no candidates configured", sdk_label, source_label)))
+}
+
+/// 单候选一次性请求（并行竞速用，不做重试）
+async fn fetch_body_once(client: &Client, url: &str, headers: Option<HashMap<String, String>>) -> Result<String> {
+    let mut req = client.get(url);
+    if let Some(hdrs) = &headers {
+        for (k, v) in hdrs {
+            req = req.header(k.as_str(), v.as_str());
+        }
+    }
+    let resp = tokio::time::timeout(RESPONSE_TIMEOUT, req.send())
+        .await
+        .map_err(|_| anyhow::anyhow!("no response within {}s", RESPONSE_TIMEOUT.as_secs()))??;
+    let status = resp.status();
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(anyhow::anyhow!("rate-limited (HTTP {status})"));
+    }
+    if !status.is_success() {
+        return Err(anyhow::anyhow!("HTTP {status}"));
+    }
+    tokio::time::timeout(BODY_TIMEOUT, resp.text())
+        .await
+        .map_err(|_| anyhow::anyhow!("response body timeout after {}s", BODY_TIMEOUT.as_secs()))?
+        .context("failed to read response body")
 }
 
 /// 按候选顺序逐个尝试；`attempts` 由调用方按「有无备援」决定：

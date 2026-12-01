@@ -54,9 +54,10 @@ pub struct SdkSourceUpdate {
     pub extra_paths: Option<Vec<String>>,
 }
 
-/// 中国大陆 init 与 `config reset network` 时启用的 GitHub 下载镜像前缀。
-/// 多镜像在下载时并行探测选最快，失败自动切换；用户可用 config set 覆盖或清空关闭。
-pub const DEFAULT_CN_GITHUB_MIRRORS: &str = "https://ghfast.top/, https://edgeone.gh-proxy.com/, https://gh-proxy.com/";
+/// 中国大陆 init 与 `config reset network` 时启用的 GitHub 镜像前缀。
+/// 包下载与 API 版本查询都并行探测选最快，失败自动切换；用户可用 config set 覆盖或清空关闭。
+pub const DEFAULT_CN_GITHUB_MIRRORS: &str =
+    "https://gh-proxy.org/, https://edgeone.gh-proxy.com/, https://gh-proxy.com/, https://ghfast.top/";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)] //ignore unknown fields
@@ -102,7 +103,7 @@ pub struct NetworkConfig {
     pub github_token: Option<String>,
 
     /// GitHub 下载镜像前缀（可选，支持逗号/空白分隔多个前缀，如
-    /// "https://ghfast.top/, https://gh-proxy.com/"）。
+    /// "https://gh-proxy.org/, https://gh-proxy.com/"）。
     /// 域名在白名单内（github.com 下载/raw 及 api.github.com 版本查询）的请求拼此前缀加速；
     /// 空 = 关闭。多前缀只是候选顺序，实际由下载器探测最快者，失败自动切换。
     #[serde(default)]
@@ -160,8 +161,8 @@ impl NetworkConfig {
     /// 为单个原始 URL 生成候选下载地址（按尝试优先级）。
     ///
     /// - 非 GitHub 白名单域名：只有原 URL 一个候选
+    /// - GitHub API 且配置了 token：仅直连（官方配额充足，无需探测镜像）
     /// - 配置了代理：直连优先，镜像作兜底（代理已能直达 GitHub，不必绕镜像）
-    /// - GitHub API 且配置了 token：直连优先（官方配额），镜像兜底
     /// - 未配代理：镜像按配置顺序在前，直连兜底（镜像全挂时 GitHub 偶尔仍可直连）
     ///
     /// 去重保序；调用方负责探测/切换/续传。
@@ -173,6 +174,11 @@ impl NetworkConfig {
         };
         let mirrorable = parsed.host_str().is_some_and(|h| GITHUB_MIRROR_WHITELIST.contains(&h));
         let mirrors = self.github_mirrors();
+        // API + token：只走官方直连；token 配额 5000/hr，镜像匿名配额反而不可靠
+        if parsed.host_str() == Some("api.github.com") && self.has_github_token() {
+            out.push(url.to_string());
+            return out;
+        }
         if !mirrorable || (mirrors.is_empty() && !self.has_proxy()) {
             out.push(url.to_string());
             return out;
@@ -183,8 +189,7 @@ impl NetworkConfig {
                 out.push(u);
             }
         };
-        let prefer_direct =
-            self.has_proxy() || (parsed.host_str() == Some("api.github.com") && self.has_github_token());
+        let prefer_direct = self.has_proxy();
         let use_university = !mirrors.is_empty();
         let prefix_mirrors = mirrors.into_iter().map(|m| {
             // 尾斜杠归一化："https://gh-proxy.com" 等价带 "/"
@@ -1324,16 +1329,28 @@ mod mirror_tests {
         assert_eq!(c.last().unwrap(), api);
     }
 
-    /// 配置 token 时 API 直连优先，镜像仍作兜底
+    /// 配置 token 时 API 只走官方直连，不探测镜像
     #[test]
-    fn test_api_github_prefers_direct_with_token() {
+    fn test_api_github_token_uses_direct_only() {
         let mut n = NetworkConfig::default();
         n.github_download_mirror = Some("https://gh-proxy.com".to_string());
         n.github_token = Some("token".to_string());
         let api = "https://api.github.com/repos/a/b/releases";
         let c = n.download_candidates(api);
-        assert_eq!(c.first().unwrap(), api);
-        assert!(c[1..].iter().any(|u| u.starts_with("https://gh-proxy.com/")));
+        assert_eq!(c, vec![api.to_string()]);
+    }
+
+    /// token 只影响 API 域名；Release 资产下载仍走镜像
+    #[test]
+    fn test_release_downloads_still_use_mirrors_with_token() {
+        let mut n = NetworkConfig::default();
+        n.github_download_mirror = Some("https://gh-proxy.com".to_string());
+        n.github_token = Some("token".to_string());
+        let c = n.download_candidates(GH_ASSET);
+        assert_eq!(
+            c.first().unwrap(),
+            "https://gh-proxy.com/https://github.com/a/b/releases/download/v1/x.zip"
+        );
     }
 
     /// 高校镜像转换保留 tag 的百分号编码（如 jdk-21.0.13.1%2B2 形态）

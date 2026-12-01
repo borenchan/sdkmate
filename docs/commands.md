@@ -35,7 +35,7 @@ sdkm init --force   # 强制重新初始化：覆盖现有 config.toml，跳过�
 
 - `--force` / `-f`：强制重新初始化。会覆盖已有 `config.toml`，并跳过「目录部署检测」。
 - 非 force 重跑**不覆盖**已有 `config.toml`，只补建缺失目录（改过 `symlink_dir` 后重跑可补建链接目录）。
-- 首次生成配置时若检测到**中国大陆时区**，会自动写入多个 GitHub 镜像（`ghfast.top` / `edgeone.gh-proxy.com` / `gh-proxy.com`，包下载与 API 版本查询均自动切换，随时 `sdkm config set network.github_download_mirror ""` 关闭）。
+- 首次生成配置时若检测到**中国大陆时区**，会自动写入多个 GitHub 镜像（`gh-proxy.org` / `edgeone.gh-proxy.com` / `gh-proxy.com` / `ghfast.top`，包下载与 API 版本查询均并行探测、自动切换；配置了 `github_token` 时 API 只走直连，随时 `sdkm config set network.github_download_mirror ""` 关闭）。
 - 目标 shell 按登录 shell（`$SHELL`）检测；非登录 shell 场景（如 bash 登录后手动启动 fish）请在该 shell 的 profile 手动注入 hook，或把该 shell 设为登录 shell。
 - 初始化流程会透明地逐步打印每一步操作及其用途，便于排查。
 - Windows 下写入系统 PATH、环境变量与创建符号链接需**管理员权限**。

@@ -83,7 +83,7 @@ GH 直链下载失败时自动回落 `download_fallback_url` 模板（国内网�
 
 ```bash
 sdkm config set sdk.<name>.download_fallback_url \
-  "https://ghfast.top/https://github.com/<owner>/<repo>/releases/download/v{version}/<name>-{os}-{arch}.zip"
+  "https://gh-proxy.org/https://github.com/<owner>/<repo>/releases/download/v{version}/<name>-{os}-{arch}.zip"
 ```
 
 `{version}` 为剥离前缀后的版本号；`{os}`/`{arch}` 命名风格可用 `sdk.<name>.os_style` 与 `sdk.<name>.arch_style` 调整（见[字段详解](#configtoml-字段详解)）。此外全局配置 `network.github_download_mirror` 可为所有 GH 域名下载自动生成候选源链（镜像前缀 + 高校 github-release 镜像 + 直连，探测选最快），两者不冲突。

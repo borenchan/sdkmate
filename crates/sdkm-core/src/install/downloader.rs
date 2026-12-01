@@ -1,4 +1,5 @@
 use crate::config::NetworkConfig;
+use crate::probe::{probe_parallel, url_host};
 use crate::report::{EventSink, ProgressHandle};
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
@@ -7,7 +8,6 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::task::JoinSet;
 
 /// 首响应等待上限（connect+TLS+响应头）：connect_timeout 默认 30s，
 /// 黑洞源会把一次尝试拖到 30s，这里统一在发送阶段快速判死
@@ -352,11 +352,10 @@ async fn download_from_candidate(
 /// 只测 TTFB 会选中"响应快但传输慢"的源，因此探测包带一点数据量。
 /// 探测同时预热连接池，后续正式下载可直接复用 TLS 连接。
 async fn probe_candidates(client: &Client, candidates: &[String]) -> Vec<usize> {
-    let mut set = JoinSet::new();
-    for (idx, url) in candidates.iter().enumerate() {
+    let client = client.clone();
+    let results = probe_parallel(candidates, false, move |idx, url| {
         let client = client.clone();
-        let url = url.clone();
-        set.spawn(async move {
+        async move {
             let start = Instant::now();
             let ok = match client
                 .get(&url)
@@ -372,26 +371,17 @@ async fn probe_candidates(client: &Client, candidates: &[String]) -> Vec<usize> 
                 }
                 _ => false,
             };
-            (idx, ok, start.elapsed())
-        });
-    }
-
-    let mut alive = Vec::new();
-    while let Some(joined) = set.join_next().await {
-        if let Ok((idx, true, elapsed)) = joined {
-            alive.push((idx, elapsed));
+            if ok { Ok(start.elapsed()) } else { Err(()) }
         }
-    }
+    })
+    .await;
+
+    let mut alive: Vec<(usize, Duration)> = results
+        .into_iter()
+        .filter_map(|(idx, result)| result.ok().map(|elapsed| (idx, elapsed)))
+        .collect();
     alive.sort_by_key(|(_, elapsed)| *elapsed);
     alive.into_iter().map(|(idx, _)| idx).collect()
-}
-
-/// URL 展示用主机名（解析失败时回退原串，截断避免刷屏）
-fn url_host(url: &str) -> String {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_else(|| url.to_string())
 }
 
 /// 等价复刻 indicatif::HumanBytes（1024 进制：<1KiB 打整数 B，其余两位小数 + KiB/MiB/...），
