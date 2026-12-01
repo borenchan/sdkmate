@@ -90,8 +90,8 @@ pub async fn fetch_version_data(
         return Ok(cached);
     }
 
-    // 候选源链：GitHub 白名单域名展开为「镜像前缀 + 高校镜像 + 直连」，
-    // 单个坏源不再吃掉整段重试时间（api.github.com 等非白名单 URL 只有一个候选）
+    // 候选源链：GitHub 白名单域名（含 api.github.com）展开为「镜像前缀 + 高校镜像 + 直连」，
+    // 多候选并行竞速，单个坏源不再吃掉整段重试时间
     let primary_candidates = network.download_candidates(&source.primary_url);
     let secondary_candidates = source
         .secondary_url
@@ -99,8 +99,8 @@ pub async fn fetch_version_data(
         .filter(|s| !s.is_empty())
         .map(|s| network.download_candidates(s));
 
-    // token 只注入 GH API 请求（client 不再全局带 Authorization，防镜像下载泄露给第三方）；
-    // api.github.com 不在镜像白名单内，重写前后 URL 的"是否 GH API"判定等价
+    // token 只注入 host 恰为 api.github.com 的请求（client 不再全局带 Authorization；
+    // 镜像 URL 的 host 是代理域名，不会把 PAT 发给第三方）
     // 外层主备策略：主源有备援（多候选 / 配置了备源）时只给 1 次机会，失败立刻切；
     // 备源组内多候选同样 1 次；只有单候选的最后兜底才允许 1 次重试
     let primary_attempts = if primary_candidates.len() > 1 || secondary_candidates.is_some() {
