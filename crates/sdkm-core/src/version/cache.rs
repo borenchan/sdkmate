@@ -1,7 +1,7 @@
 // 版本数据缓存 + 网络获取(无 SDK 语义,纯传输层)
 
 use crate::config::NetworkConfig;
-use crate::probe::{probe_parallel, url_host};
+use crate::probe::probe_parallel;
 use crate::report::EventSink;
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
@@ -93,11 +93,8 @@ pub async fn fetch_version_data(
     // 候选源链：GitHub 白名单域名（含 api.github.com）展开为「镜像前缀 + 高校镜像 + 直连」，
     // 多候选并行竞速，单个坏源不再吃掉整段重试时间
     let primary_candidates = network.download_candidates(&source.primary_url);
-    let secondary_candidates = source
-        .secondary_url
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(|s| network.download_candidates(s));
+    let secondary_url = source.secondary_url.as_deref().filter(|s| !s.is_empty());
+    let secondary_candidates = secondary_url.map(|s| network.download_candidates(s));
 
     // token 只注入 host 恰为 api.github.com 的请求（client 不再全局带 Authorization；
     // 镜像 URL 的 host 是代理域名，不会把 PAT 发给第三方）
@@ -111,6 +108,7 @@ pub async fn fetch_version_data(
     let primary_result = fetch_from_candidates(
         client,
         &primary_candidates,
+        &source.primary_url,
         headers.clone(),
         sdk_label,
         "primary",
@@ -149,6 +147,7 @@ pub async fn fetch_version_data(
         let secondary_result = fetch_from_candidates(
             client,
             secondary_candidates,
+            secondary_url.unwrap_or_default(),
             headers,
             sdk_label,
             "secondary",
@@ -213,6 +212,7 @@ fn with_github_token_if_api(
 async fn fetch_from_candidates(
     client: &Client,
     candidates: &[String],
+    original_url: &str,
     headers: Option<HashMap<String, String>>,
     sdk_label: &str,
     source_label: &str,
@@ -247,23 +247,24 @@ async fn fetch_from_candidates(
     })
     .await;
 
+    // 镜像探测失败属正常淘汰，不向 UI 报事件（否则每个坏镜像都是一条噪音）；
+    // 仅保留原始源（非镜像）的错误作为整组失败时的诊断信息
+    let mut original_err = None;
     let mut last_err = None;
     for (idx, result) in results {
         match result {
             Ok(body) => return Ok(body),
             Err(e) => {
-                sink.warning(format!(
-                    "[{}] {} source {} failed: {}",
-                    sdk_label,
-                    source_label,
-                    url_host(&candidates[idx]),
-                    truncate(&e.to_string(), 160)
-                ));
-                last_err = Some(e);
+                if candidates[idx] == original_url {
+                    original_err = Some(e);
+                } else {
+                    last_err = Some(e);
+                }
             }
         }
     }
-    Err(last_err
+    Err(original_err
+        .or(last_err)
         .unwrap_or_else(|| anyhow::anyhow!("[{}] {} source has no candidates configured", sdk_label, source_label)))
 }
 
