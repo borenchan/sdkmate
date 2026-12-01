@@ -53,7 +53,7 @@ extra_paths = []
 | `connect_timeout` | U32 | 否 | `30` | 连接超时秒数，范围 `[1, 600]` |
 | `cache_ttl_secs` | U32 | 否 | `3600` | 远程版本列表缓存有效期（秒），范围 `[0, 86400]`；`0` 表示总是拉取最新 |
 | `github_token` | Token | 是 | (空) | GitHub 个人访问令牌。Python 备源等走 GitHub API 的请求会被限速到 60/hr，配置 token 后提升至 5000/hr。输出时自动脱敏 |
-| `github_download_mirror` | Url 列表 | 是 | (空) | GitHub 镜像前缀，逗号/空白分隔多个（如 `https://gh-proxy.org/, https://gh-proxy.com/`）。白名单域名（`github.com`、`api.github.com`、`raw/objects/codeload/gist.githubusercontent.com`）的版本数据与 SDK 包下载会展开为候选源链：「配置的镜像前缀 → Temurin 清华 Adoptium 镜像（仅最新 patch）→ 高校 github-release 镜像（清华/北外/中科大，白名单仓库 + 仅最新 release）→ 直连兜底」，候选源并行探测选最快、失败自动切换（下载跨源续传）；配置了 `proxy` 时直连优先（走代理，不再绕镜像）；配置了 `github_token` 时 `api.github.com` 仅走直连（token 只发给官方域名，不探测镜像，官方配额 5000/hr）。首次 `init` 检测到中国大陆时区会自动写入 `gh-proxy.org, edgeone.gh-proxy.com, gh-proxy.com, ghfast.top`，设空关闭 |
+| `github_download_mirror` | Url 列表 | 是 | (空) | GitHub 镜像前缀，逗号/空白分隔多个（如 `https://gh-proxy.org/, https://gh-proxy.com/`）。白名单域名（`github.com`、`api.github.com`、`raw/objects/codeload/gist.githubusercontent.com`）的版本数据与 SDK 包下载会展开为候选源链：「配置的镜像前缀 → Temurin 清华 Adoptium 镜像（仅最新 patch）→ 高校 github-release 镜像（清华/北外/中科大，白名单仓库 + 仅最新 release）→ 直连兜底」，候选源并行探测选最快、失败自动切换（下载跨源续传）；配置了 `proxy` 时直连优先（走代理，不再绕镜像）；配置了 `github_token` 时 `api.github.com` 仅走直连（token 只发给官方域名，不探测镜像，官方配额 5000/hr）。首次 `init` 检测到中国大陆时区会自动写入 `gh-proxy.org, edgeone.gh-proxy.com, cdn.gh-proxy.org, gh-proxy.com, ghfast.top`，设空关闭 |
 
 > **缓存策略**：远程版本列表采用「缓存优先 + TTL」——未过期直接用本地缓存，过期才请求 API；API 失败时退化为返回过期缓存，保证离线可用。
 

@@ -61,7 +61,7 @@ sdkm config set sdk.tomcat.download_url "https://mirrors.huaweicloud.com/apache/
 
 ## 下载 GitHub 资源很慢 / GitHub API 限流
 
-- **慢**：启用镜像。首次 `init` 检测到中国大陆时区会自动写入多个默认镜像（`gh-proxy.org` / `edgeone.gh-proxy.com` / `gh-proxy.com` / `ghfast.top`）；也可手动配置任意多个：
+- **慢**：启用镜像。首次 `init` 检测到中国大陆时区会自动写入多个默认镜像（`gh-proxy.org` / `edgeone.gh-proxy.com` / `cdn.gh-proxy.org` / `gh-proxy.com` / `ghfast.top`）；也可手动配置任意多个：
 
   ```bash
   sdkm config set network.github_download_mirror "https://gh-proxy.org/, https://gh-proxy.com/"

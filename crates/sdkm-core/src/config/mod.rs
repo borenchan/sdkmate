@@ -56,8 +56,7 @@ pub struct SdkSourceUpdate {
 
 /// 中国大陆 init 与 `config reset network` 时启用的 GitHub 镜像前缀。
 /// 包下载与 API 版本查询都并行探测选最快，失败自动切换；用户可用 config set 覆盖或清空关闭。
-pub const DEFAULT_CN_GITHUB_MIRRORS: &str =
-    "https://gh-proxy.org/, https://edgeone.gh-proxy.com/, https://gh-proxy.com/, https://ghfast.top/";
+pub const DEFAULT_CN_GITHUB_MIRRORS: &str = "https://gh-proxy.org/, https://edgeone.gh-proxy.com/, https://cdn.gh-proxy.org/, https://gh-proxy.com/, https://ghfast.top/";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)] //ignore unknown fields
