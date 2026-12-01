@@ -21,6 +21,8 @@ pub enum BuiltinSdk {
     Python,
     /// go programming language
     Go,
+    /// Flutter cross-platform UI toolkit
+    Flutter,
     /// apache tomcat web 容器（Apache 归档目录多请求发现）
     Tomcat,
 }
@@ -52,6 +54,7 @@ impl FromStr for BuiltinSdk {
             "node" => Ok(BuiltinSdk::Node),
             "python" => Ok(BuiltinSdk::Python),
             "go" => Ok(BuiltinSdk::Go),
+            "flutter" => Ok(BuiltinSdk::Flutter),
             "tomcat" => Ok(BuiltinSdk::Tomcat),
             _ => Err(anyhow::anyhow!("not builtin sdk")),
         }
@@ -65,6 +68,7 @@ impl Display for BuiltinSdk {
             BuiltinSdk::Node => write!(f, "node"),
             BuiltinSdk::Python => write!(f, "python"),
             BuiltinSdk::Go => write!(f, "go"),
+            BuiltinSdk::Flutter => write!(f, "flutter"),
             BuiltinSdk::Tomcat => write!(f, "tomcat"),
         }
     }

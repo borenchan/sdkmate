@@ -66,6 +66,13 @@ pub fn build_download_url(
             .var(PLACEHOLDER_OS_EXT, detect_ext())
             .var(PLACEHOLDER_VERSION, &resolved.full_version)
             .render(template),
+        // Flutter：版本发现直接产出官方归档直链；模板仅在用户显式覆盖 download_url 时使用。
+        Sdk::Built(BuiltinSdk::Flutter) => TemplateRenderer::new()
+            .var(PLACEHOLDER_OS, detect_os_with(OsStyle::Default))
+            .var(PLACEHOLDER_ARCH, detect_arch_with(ArchStyle::Default))
+            .var(PLACEHOLDER_OS_EXT, detect_ext())
+            .var(PLACEHOLDER_VERSION, &resolved.full_version)
+            .render(template),
         // Tomcat：Apache 归档路径含主版本目录（tomcat-{feature_version}/v{version}/...）
         Sdk::Built(BuiltinSdk::Tomcat) => {
             let mut r = TemplateRenderer::new()

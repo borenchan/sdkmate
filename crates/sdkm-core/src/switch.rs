@@ -257,8 +257,12 @@ impl SdkManager {
         let entries = split_path_entries(path);
         let executables = primary_executables_for(&sdk.to_string());
 
-        // Windows 检查 .exe 和 .cmd；Unix 检查原始名
-        let extensions: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
+        // Windows 检查 .exe/.cmd/.bat（Flutter 入口为 flutter.bat）；Unix 检查原始名
+        let extensions: &[&str] = if cfg!(windows) {
+            &[".exe", ".cmd", ".bat"]
+        } else {
+            &[""]
+        };
 
         let mut conflicts = Vec::new();
         for entry in &entries {

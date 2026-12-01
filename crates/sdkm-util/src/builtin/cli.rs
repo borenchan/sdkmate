@@ -54,6 +54,18 @@ pub const AGE: SdkSeed = SdkSeed::gh(
     "https://api.github.com/repos/FiloSottile/age/releases",
     &["age", "age-keygen"],
 );
+// 压缩包根目录即 opencode 可执行文件；desktop 资产被后缀白名单/未识别段排除。
+pub const OPENCODE: SdkSeed = SdkSeed::gh(
+    "opencode",
+    "https://api.github.com/repos/sst/opencode/releases",
+    &["opencode"],
+);
+// 压缩包根目录即 pi 可执行文件；source 包被 "source" 未识别段排除。
+pub const PI: SdkSeed = SdkSeed::gh(
+    "pi",
+    "https://api.github.com/repos/earendil-works/pi/releases",
+    &["pi"],
+);
 
 /// 开发辅助 CLI 分类的全部种子（新增命令行工具在这里追加）
 pub static SEEDS: &[&SdkSeed] = &[
@@ -74,4 +86,6 @@ pub static SEEDS: &[&SdkSeed] = &[
     &GRPCURL,
     &TEMPORAL,
     &AGE,
+    &OPENCODE,
+    &PI,
 ];

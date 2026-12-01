@@ -18,6 +18,7 @@ tokio = { workspace = true }
 jwalk = { workspace = true }
 zip = { workspace = true }
 flate2 = { workspace = true }
+xz-native = { workspace = true }
 tar = { workspace = true }
 url = { workspace = true }
 regex-lite = { workspace = true }

@@ -162,6 +162,13 @@ pub fn sdk_desc(name: &str, lang: crate::prefs::GuiLang) -> &'static str {
                 "Go Toolchain"
             }
         }
+        "flutter" => {
+            if zh {
+                "跨平台 UI 框架"
+            } else {
+                "Cross-platform UI Toolkit"
+            }
+        }
         "docker" => {
             if zh {
                 "容器化工具"

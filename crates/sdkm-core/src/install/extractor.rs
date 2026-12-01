@@ -1,12 +1,14 @@
 use crate::report::ProgressHandle;
 use anyhow::{Context, Result, bail};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use xz_native::compat::read::XzDecoder;
 
 /// 解压下载的压缩包到指定目录，支持进度反馈
 /// - Windows / .zip → 使用 zip crate，逐文件进度
 /// - .tar.gz → 使用 flate2 + tar crate，spinner 动画（gzip 流不支持 Seek，无法手动迭代文件）
+/// - .tar.xz → 使用 xz-native + tar crate，spinner 动画（xz 流同样不支持 Seek）
 pub fn extract_archive(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) -> Result<()> {
     if pb.is_cancelled() {
         bail!("install cancelled");
@@ -28,9 +30,15 @@ pub fn extract_archive(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHa
         .is_some_and(|n| n.ends_with(".tar.gz"))
     {
         extract_tar_gz(archive_path, dest_dir, pb)
+    } else if archive_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".tar.xz"))
+    {
+        extract_tar_xz(archive_path, dest_dir, pb)
     } else {
         bail!(
-            "Unsupported archive format: {}. Only .zip and .tar.gz are supported.",
+            "Unsupported archive format: {}. Only .zip, .tar.gz and .tar.xz are supported.",
             archive_path.display()
         )
     }
@@ -57,7 +65,11 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) ->
 
         let out_path = dest_dir.join(entry_path);
 
-        if entry.is_dir() {
+        let is_symlink = entry.is_symlink();
+
+        if is_symlink {
+            extract_zip_symlink(&mut entry, &out_path, i)?;
+        } else if entry.is_dir() {
             fs::create_dir_all(&out_path).context(format!("Failed to create directory: {}", out_path.display()))?;
         } else {
             if let Some(parent) = out_path.parent() {
@@ -86,6 +98,54 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) ->
     Ok(())
 }
 
+/// 解压 zip 中的符号链接条目。
+///
+/// Flutter macOS 归档的 `FlutterMacOS.framework` 内含 symlink；按普通文件写出会生成
+/// 只包含目标路径文本的损坏文件。Unix 上恢复真实链接，非 Unix 明确报错而不是静默破坏。
+fn extract_zip_symlink(
+    entry: &mut zip::read::ZipFile<'_>,
+    out_path: &Path,
+    index: usize,
+) -> Result<()> {
+    const MAX_LINK_TARGET: u64 = 8192;
+
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent).context(format!("Failed to create parent directory: {}", parent.display()))?;
+    }
+
+    let mut target = Vec::new();
+    entry
+        .take(MAX_LINK_TARGET)
+        .read_to_end(&mut target)
+        .context(format!("Failed to read zip symlink target at #{}", index))?;
+    if target.len() as u64 == MAX_LINK_TARGET {
+        bail!("zip symlink target too long at entry #{} ({})", index, out_path.display());
+    }
+    let target = String::from_utf8(target).context(format!("zip symlink target is not UTF-8 at #{}", index))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        symlink(&target, out_path).context(format!(
+            "Failed to create symlink {} -> {}",
+            out_path.display(),
+            target
+        ))?;
+    }
+
+    #[cfg(not(unix))]
+    {
+        bail!(
+            "zip symlink entry is not supported on this platform: {} -> {}",
+            out_path.display(),
+            target
+        );
+    }
+
+    Ok(())
+}
+
 /// 解压 .tar.gz 文件
 /// 注意：gzip 解码流不支持 Seek，无法使用 tar::Archive::entries() 手动迭代
 /// 只能使用 archive.unpack() 整体解压，进度由外部 spinner 动画表示
@@ -100,6 +160,25 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle)
     let mut archive = tar::Archive::new(gz_decoder);
 
     archive.unpack(dest_dir).context("Failed to extract tar.gz archive")?;
+    if pb.is_cancelled() {
+        bail!("install cancelled");
+    }
+
+    Ok(())
+}
+
+/// 解压 .tar.xz 文件（流式解压，与 tar.gz 一样由外部 spinner 表示进度）
+fn extract_tar_xz(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) -> Result<()> {
+    if pb.is_cancelled() {
+        bail!("install cancelled");
+    }
+    let file =
+        fs::File::open(archive_path).context(format!("Failed to open tar.xz archive: {}", archive_path.display()))?;
+
+    let xz_decoder = XzDecoder::new(file);
+    let mut archive = tar::Archive::new(xz_decoder);
+
+    archive.unpack(dest_dir).context("Failed to extract tar.xz archive")?;
     if pb.is_cancelled() {
         bail!("install cancelled");
     }
@@ -292,6 +371,89 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::report::NullProgress;
+    use std::io::{Cursor, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use xz_native::compat::write::XzEncoder;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "sdkm_extractor_{}_{}_{}",
+                tag,
+                std::process::id(),
+                id
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn append_tar_file<W: Write>(tar: &mut tar::Builder<W>, name: &str, data: &[u8], mode: u32) {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(mode);
+        header.set_cksum();
+        tar.append_data(&mut header, name, data).unwrap();
+    }
+
+    #[test]
+    fn extract_tar_xz_reads_files() {
+        let temp = TempDir::new("tar_xz");
+        let archive_path = temp.path().join("demo.tar.xz");
+        let mut tar = tar::Builder::new(XzEncoder::new(Vec::new(), 6));
+        append_tar_file(&mut tar, "bin/demo", b"payload", 0o755);
+        let xz = tar.into_inner().unwrap();
+        fs::write(&archive_path, xz.finish().unwrap()).unwrap();
+
+        let dest = temp.path().join("out");
+        extract_archive(&archive_path, &dest, &NullProgress).unwrap();
+        assert_eq!(fs::read(dest.join("bin/demo")).unwrap(), b"payload");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_zip_preserves_symlink_entries() {
+        use std::os::unix::fs::symlink_metadata;
+
+        let temp = TempDir::new("zip_symlink");
+        let archive_path = temp.path().join("demo.zip");
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.add_symlink("bin/tool-link", "tool", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.start_file("bin/tool", zip::write::SimpleFileOptions::default().unix_permissions(0o755))
+            .unwrap();
+        zip.write_all(b"payload").unwrap();
+        fs::write(&archive_path, zip.finish().unwrap().into_inner()).unwrap();
+
+        let dest = temp.path().join("out");
+        extract_archive(&archive_path, &dest, &NullProgress).unwrap();
+        let link = dest.join("bin/tool-link");
+        assert!(symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("tool"));
+        assert_eq!(fs::read(dest.join("bin/tool")).unwrap(), b"payload");
+    }
 }
 
 /// 验证解压结果：完整性硬校验（目录存在且非空）。

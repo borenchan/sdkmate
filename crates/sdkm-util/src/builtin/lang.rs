@@ -90,7 +90,32 @@ pub const GO: SdkSeed = SdkSeed {
     add_to_path: true,
 };
 
+pub const FLUTTER: SdkSeed = SdkSeed {
+    name: "flutter",
+    variant: Some(BuiltinSdk::Flutter),
+    // 官方发布元数据按宿主平台拆分；版本号与 stable 过滤由 FlutterDiscovery 处理。
+    version_url: if cfg!(target_os = "windows") {
+        "https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json"
+    } else if cfg!(target_os = "macos") {
+        "https://storage.googleapis.com/flutter_infra_release/releases/releases_macos.json"
+    } else {
+        "https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json"
+    },
+    version_fallback_url: None,
+    download_url: None,
+    download_fallback_url: None,
+    // 归档顶层为 flutter/，归一化后 bin/ 位于版本根目录。
+    bin_dir: Some("bin"),
+    os_style: OsStyle::Default,
+    arch_style: ArchStyle::Default,
+    primary_executables: &["flutter", "dart"],
+    asset_prefix: None,
+    extra_vars: &[],
+    extra_paths: &[],
+    add_to_path: true,
+};
+
 pub const DENO: SdkSeed = SdkSeed::gh("deno", "https://api.github.com/repos/denoland/deno/releases", &["deno"]);
 
 /// 语言 SDK / Runtime 分类的全部种子（新增语言运行时在这里追加）
-pub static SEEDS: &[&SdkSeed] = &[&JAVA, &NODE, &PYTHON, &GO, &DENO];
+pub static SEEDS: &[&SdkSeed] = &[&JAVA, &NODE, &PYTHON, &GO, &FLUTTER, &DENO];

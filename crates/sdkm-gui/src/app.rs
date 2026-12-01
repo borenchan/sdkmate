@@ -754,7 +754,8 @@ impl GuiApp {
                 let phase = match kind {
                     Some(sdkm_core::report::ProgressKind::Download) => t.sdk.progress_download,
                     Some(sdkm_core::report::ProgressKind::ExtractZip)
-                    | Some(sdkm_core::report::ProgressKind::ExtractTarGz) => t.sdk.progress_extract,
+                    | Some(sdkm_core::report::ProgressKind::ExtractTarGz)
+                    | Some(sdkm_core::report::ProgressKind::ExtractTarXz) => t.sdk.progress_extract,
                     Some(sdkm_core::report::ProgressKind::Resolve) => t.sdk.progress_resolve,
                     Some(sdkm_core::report::ProgressKind::Verify) => t.sdk.progress_verify,
                     Some(sdkm_core::report::ProgressKind::SelfUpdateDownload) => t.sdk.progress_self_update_download,
