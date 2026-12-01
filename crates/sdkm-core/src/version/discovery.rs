@@ -101,6 +101,7 @@ pub fn get_version_discovery(sdk: &Sdk, _version_url: &str) -> Box<dyn VersionDi
         Sdk::Built(BuiltinSdk::Python) => Box::new(PythonDiscovery),
         Sdk::Built(BuiltinSdk::Maven) => Box::new(MavenDiscovery),
         Sdk::Built(BuiltinSdk::Go) => Box::new(GoDiscovery),
+        Sdk::Built(BuiltinSdk::Flutter) => Box::new(FlutterDiscovery),
         _ => {
             let sdk_name = sdk.to_string();
             let prefix = find_seed(&sdk_name)
@@ -1262,6 +1263,75 @@ struct GoFile {
     kind: String,
 }
 
+// ─── Flutter 版本发现 ───────────────────────────────────────────
+
+struct FlutterDiscovery;
+
+impl VersionDiscovery for FlutterDiscovery {
+    fn parse_version_data(&self, body: &str) -> Result<Vec<VersionEntry>> {
+        parse_flutter_releases(body, env::consts::OS, env::consts::ARCH)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FlutterReleaseData {
+    base_url: String,
+    releases: Vec<FlutterRelease>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FlutterRelease {
+    channel: String,
+    version: String,
+    #[serde(default)]
+    dart_sdk_arch: Option<String>,
+    archive: String,
+}
+
+/// Flutter 官方元数据按平台拆分，每个版本按 `dart_sdk_arch` 区分归档。
+/// 当前官方仅发布 Windows x64、Linux x64、macOS x64/arm64。
+fn parse_flutter_releases(body: &str, os: &str, host_arch: &str) -> Result<Vec<VersionEntry>> {
+    let wanted_arch = match (os, host_arch) {
+        ("windows" | "linux", "x86_64") => "x64",
+        ("macos", "x86_64") => "x64",
+        ("macos", "aarch64") => "arm64",
+        _ => bail!(
+            "[Flutter version lookup] Flutter does not publish official archives for os='{}' arch='{}'",
+            os,
+            host_arch
+        ),
+    };
+
+    let data: FlutterReleaseData =
+        serde_json::from_str(body).context("[Flutter version lookup] failed to parse release metadata")?;
+    let base_url = data.base_url.trim_end_matches('/');
+    let mut entries: Vec<VersionEntry> = data
+        .releases
+        .into_iter()
+        .filter(|release| release.channel == "stable")
+        .filter(|release| release.dart_sdk_arch.as_deref() == Some(wanted_arch))
+        .map(|release| {
+            let feature_version = release.version.split('.').take(2).collect::<Vec<_>>().join(".");
+            VersionEntry {
+                full_version: release.version,
+                feature_version: Some(feature_version),
+                release_tag: None,
+                download_url: Some(format!("{base_url}/{}", release.archive)),
+            }
+        })
+        .collect();
+
+    if entries.is_empty() {
+        bail!(
+            "[Flutter version lookup] no stable Flutter archive found for os='{}' arch='{}'",
+            os,
+            host_arch
+        );
+    }
+    entries.sort_by(|a, b| compare_versions_desc(&a.full_version, &b.full_version));
+    Ok(entries)
+}
+
 // ─── ConfigBased 版本发现(自定义 SDK)──────────────────────────
 
 /// 标准 A/B 通用解析：自动识别三种 JSON 版本格式
@@ -1347,6 +1417,49 @@ struct GenericVersionObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Flutter 官方发布元数据 ─────────────────────────────────
+
+    const FLUTTER_BODY: &str = r#"{
+      "base_url": "https://storage.googleapis.com/flutter_infra_release/releases",
+      "releases": [
+        {"channel":"stable","version":"3.50.1","dart_sdk_arch":"x64","archive":"stable/windows/flutter_windows_3.50.1-stable.zip"},
+        {"channel":"stable","version":"3.50.1","dart_sdk_arch":"arm64","archive":"stable/macos/flutter_macos_arm64_3.50.1-stable.zip"},
+        {"channel":"beta","version":"3.51.0-0.2.pre","dart_sdk_arch":"x64","archive":"beta/windows/flutter_windows_3.51.0-0.2.pre-beta.zip"},
+        {"channel":"stable","version":"3.47.9","dart_sdk_arch":"x64","archive":"stable/windows/flutter_windows_3.47.9-stable.zip"}
+      ]
+    }"#;
+
+    #[test]
+    fn flutter_filters_stable_and_host_arch() {
+        let windows = parse_flutter_releases(FLUTTER_BODY, "windows", "x86_64").unwrap();
+        let versions: Vec<&str> = windows.iter().map(|entry| entry.full_version.as_str()).collect();
+        assert_eq!(versions, vec!["3.50.1", "3.47.9"]);
+        assert_eq!(
+            windows[0].download_url.as_deref(),
+            Some(
+                "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.1-stable.zip"
+            )
+        );
+        assert_eq!(fuzzy_match_version(&windows, "3.50").unwrap().full_version, "3.50.1");
+
+        let mac_arm = parse_flutter_releases(FLUTTER_BODY, "macos", "aarch64").unwrap();
+        assert_eq!(mac_arm.len(), 1);
+        assert_eq!(
+            mac_arm[0].download_url.as_deref(),
+            Some(
+                "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.1-stable.zip"
+            )
+        );
+    }
+
+    #[test]
+    fn flutter_rejects_unpublished_platforms() {
+        let error = parse_flutter_releases(FLUTTER_BODY, "windows", "aarch64")
+            .err()
+            .expect("Windows arm64 has no official Flutter archive");
+        assert!(format!("{error}").contains("does not publish official archives"));
+    }
 
     // ── Tomcat 目录索引解析 ─────────────────────────────────────
 

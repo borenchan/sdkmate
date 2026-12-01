@@ -6125,6 +6125,7 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "winreg",
+ "xz-native",
  "zip",
 ]
 
@@ -8883,6 +8884,12 @@ name = "xmlwriter"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
+
+[[package]]
+name = "xz-native"
+version = "1.1.0+xz.5.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc8237bd71ca68c6fd1c7778fe7c4ef2ee774f44b64e2209be8c763fa2037b93"
 
 [[package]]
 name = "y4m"

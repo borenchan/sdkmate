@@ -299,14 +299,10 @@ impl SdkManager {
 
         // ── Phase 6: 解压 ────────────────────────────────────────
         let actual_archive_path = final_archive_path;
-        let extract_kind = if actual_archive_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(".zip"))
-        {
-            ProgressKind::ExtractZip
-        } else {
-            ProgressKind::ExtractTarGz
+        let extract_kind = match actual_archive_path.file_name().and_then(|n| n.to_str()) {
+            Some(n) if n.ends_with(".zip") => ProgressKind::ExtractZip,
+            Some(n) if n.ends_with(".tar.xz") => ProgressKind::ExtractTarXz,
+            _ => ProgressKind::ExtractTarGz,
         };
         let extract_pb = self
             .sink

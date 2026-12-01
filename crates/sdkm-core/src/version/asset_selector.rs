@@ -11,7 +11,7 @@
 //   3. 多候选打分：修饰词(baseline/profile/debug)降权 > libc(musl/gnu) 与编译目标不匹配降权 > 平分取先出现
 
 /// 压缩包后缀白名单（解压器支持的格式）
-const EXTENSIONS: &[&str] = &[".zip", ".tar.gz", ".tgz"];
+const EXTENSIONS: &[&str] = &[".zip", ".tar.gz", ".tar.xz", ".tgz"];
 
 /// 修饰词：同一平台的非默认变体（性能基线 / 性能分析 / 调试），一律降权
 const MODIFIER_TOKENS: &[&str] = &["baseline", "profile", "debug"];
@@ -85,6 +85,7 @@ fn score_asset(name: &str, asset_prefix: &str) -> Option<i32> {
     // 2. 前缀门：剥离 "{prefix}-" / "{prefix}_"，失败则拒绝
     let stem = lower
         .trim_end_matches(".tar.gz")
+        .trim_end_matches(".tar.xz")
         .trim_end_matches(".tgz")
         .trim_end_matches(".zip");
     let stem = stem
@@ -196,5 +197,127 @@ mod tests {
         assert!(pick_asset(&assets, "bun").is_none());
         assert!(pick_asset(&assets, "deno").is_none());
         assert!(pick_asset(&assets, "cmake").is_none());
+    }
+
+    fn expected_asset<'a>(assets: &'a [(&'a str, &'a str)], prefix: &str) -> &'a str {
+        let candidates: Vec<AssetCandidate<'_>> = assets
+            .iter()
+            .map(|(name, url)| AssetCandidate {
+                name,
+                download_url: url,
+            })
+            .collect();
+        let picked = pick_asset(&candidates, prefix).expect("host asset should be present");
+        picked.name
+    }
+
+    #[test]
+    fn tar_xz_assets_are_selectable() {
+        let assets = [
+            ("tool-windows-x64.zip", "win-x64"),
+            ("tool-windows-arm64.zip", "win-arm"),
+            ("tool-darwin-x64.tar.xz", "mac-x64"),
+            ("tool-darwin-arm64.tar.xz", "mac-arm"),
+            ("tool-linux-x64.tar.xz", "linux-x64"),
+            ("tool-linux-arm64.tar.xz", "linux-arm"),
+        ];
+        let expected = match (HOST_OS, HOST_ARCH) {
+            ("windows", "x64") => "tool-windows-x64.zip",
+            ("windows", "arm64") => "tool-windows-arm64.zip",
+            ("darwin", "x64") => "tool-darwin-x64.tar.xz",
+            ("darwin", "arm64") => "tool-darwin-arm64.tar.xz",
+            ("linux", "x64") => "tool-linux-x64.tar.xz",
+            ("linux", "arm64") => "tool-linux-arm64.tar.xz",
+            other => panic!("unexpected host {other:?}"),
+        };
+        assert_eq!(expected_asset(&assets, "tool"), expected);
+    }
+
+    #[test]
+    fn opencode_assets_exclude_desktop_and_prefer_non_baseline() {
+        let assets = [
+            ("opencode-desktop-mac-arm64.zip", "desktop"),
+            ("opencode-darwin-arm64.zip", "darwin-arm"),
+            ("opencode-darwin-x64-baseline.zip", "baseline"),
+            ("opencode-darwin-x64.zip", "darwin-x64"),
+            ("opencode-linux-arm64.tar.gz", "linux-arm"),
+            ("opencode-linux-arm64-musl.tar.gz", "linux-arm-musl"),
+            ("opencode-linux-x64-baseline.tar.gz", "linux-x64-baseline"),
+            ("opencode-linux-x64.tar.gz", "linux-x64"),
+            ("opencode-linux-x64-musl.tar.gz", "linux-x64-musl"),
+            ("opencode-windows-arm64.zip", "win-arm"),
+            ("opencode-windows-x64-baseline.zip", "win-x64-baseline"),
+            ("opencode-windows-x64.zip", "win-x64"),
+            ("opencode-desktop-win-x64.exe", "desktop-exe"),
+            ("SHA256SUMS", "sums"),
+        ];
+        let expected = match (HOST_OS, HOST_ARCH) {
+            ("windows", "x64") => "opencode-windows-x64.zip",
+            ("windows", "arm64") => "opencode-windows-arm64.zip",
+            ("darwin", "x64") => "opencode-darwin-x64.zip",
+            ("darwin", "arm64") => "opencode-darwin-arm64.zip",
+            ("linux", "x64") => "opencode-linux-x64.tar.gz",
+            ("linux", "arm64") => "opencode-linux-arm64.tar.gz",
+            other => panic!("unexpected host {other:?}"),
+        };
+        assert_eq!(expected_asset(&assets, "opencode"), expected);
+    }
+
+    #[test]
+    fn pi_assets_exclude_source_package() {
+        let assets = [
+            ("pi-1.7.0-source.tar.gz", "source"),
+            ("pi-darwin-arm64.tar.gz", "darwin-arm"),
+            ("pi-darwin-x64.tar.gz", "darwin-x64"),
+            ("pi-linux-arm64.tar.gz", "linux-arm"),
+            ("pi-linux-x64.tar.gz", "linux-x64"),
+            ("pi-windows-arm64.zip", "win-arm"),
+            ("pi-windows-x64.zip", "win-x64"),
+            ("SHA256SUMS", "sums"),
+        ];
+        let expected = match (HOST_OS, HOST_ARCH) {
+            ("windows", "x64") => "pi-windows-x64.zip",
+            ("windows", "arm64") => "pi-windows-arm64.zip",
+            ("darwin", "x64") => "pi-darwin-x64.tar.gz",
+            ("darwin", "arm64") => "pi-darwin-arm64.tar.gz",
+            ("linux", "x64") => "pi-linux-x64.tar.gz",
+            ("linux", "arm64") => "pi-linux-arm64.tar.gz",
+            other => panic!("unexpected host {other:?}"),
+        };
+        assert_eq!(expected_asset(&assets, "pi"), expected);
+    }
+
+    #[test]
+    fn codex_assets_require_package_bundle() {
+        let assets = [
+            ("codex-aarch64-apple-darwin.tar.gz", "raw-mac-arm"),
+            ("codex-x86_64-pc-windows-msvc.exe.zip", "raw-win-x64"),
+            ("codex-app-server-package-x86_64-apple-darwin.tar.gz", "app-server-mac"),
+            ("codex-package-aarch64-apple-darwin.tar.gz", "package-mac-arm"),
+            ("codex-package-aarch64-pc-windows-msvc.tar.gz", "package-win-arm"),
+            ("codex-package-aarch64-unknown-linux-musl.tar.gz", "package-linux-arm"),
+            ("codex-package-x86_64-apple-darwin.tar.gz", "package-mac-x64"),
+            ("codex-package-x86_64-pc-windows-msvc.tar.gz", "package-win-x64"),
+            ("codex-package-x86_64-unknown-linux-musl.tar.gz", "package-linux-x64"),
+            ("codex-package_SHA256SUMS", "sums"),
+        ];
+        let candidates: Vec<AssetCandidate<'_>> = assets
+            .iter()
+            .map(|(name, url)| AssetCandidate {
+                name,
+                download_url: url,
+            })
+            .collect();
+        let picked = pick_asset(&candidates, "codex-package").expect("host package should be present");
+        let expected = match (HOST_OS, HOST_ARCH) {
+            ("windows", "x64") => "codex-package-x86_64-pc-windows-msvc.tar.gz",
+            ("windows", "arm64") => "codex-package-aarch64-pc-windows-msvc.tar.gz",
+            ("darwin", "x64") => "codex-package-x86_64-apple-darwin.tar.gz",
+            ("darwin", "arm64") => "codex-package-aarch64-apple-darwin.tar.gz",
+            ("linux", "x64") => "codex-package-x86_64-unknown-linux-musl.tar.gz",
+            ("linux", "arm64") => "codex-package-aarch64-unknown-linux-musl.tar.gz",
+            other => panic!("unexpected host {other:?}"),
+        };
+        assert_eq!(picked.name, expected);
     }
 }

@@ -41,6 +41,8 @@ pub enum ProgressKind {
     ExtractZip,
     /// tar.gz 解压（流式不可计数，时长不确定）
     ExtractTarGz,
+    /// tar.xz 解压（流式不可计数，时长不确定）
+    ExtractTarXz,
     /// 版本解析 / 远程版本列表拉取（时长不确定）
     Resolve,
     /// 安装校验 / 目录归位（时长不确定）
