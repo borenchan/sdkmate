@@ -2,7 +2,7 @@ use crate::report::ProgressHandle;
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use xz_native::compat::read::XzDecoder;
 
 /// 解压下载的压缩包到指定目录，支持进度反馈
@@ -157,8 +157,8 @@ fn normalize_link_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
+            Component::CurDir => {}
+            Component::ParentDir => {
                 normalized.pop();
             }
             other => normalized.push(other.as_os_str()),
@@ -398,7 +398,9 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::report::NullProgress;
+    use std::env;
     use std::io::Write;
+    use std::process;
     use std::sync::atomic::{AtomicU64, Ordering};
     use xz_native::compat::write::XzEncoder;
 
@@ -412,7 +414,7 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("sdkm_extractor_{}_{}_{}", tag, std::process::id(), id));
+            let path = env::temp_dir().join(format!("sdkm_extractor_{}_{}_{}", tag, process::id(), id));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             Self(path)
