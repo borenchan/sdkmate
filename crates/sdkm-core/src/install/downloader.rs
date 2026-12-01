@@ -353,7 +353,7 @@ async fn download_from_candidate(
 /// 探测同时预热连接池，后续正式下载可直接复用 TLS 连接。
 async fn probe_candidates(client: &Client, candidates: &[String]) -> Vec<usize> {
     let client = client.clone();
-    let results = probe_parallel(candidates, false, move |idx, url| {
+    let results = probe_parallel(candidates, false, move |_, url| {
         let client = client.clone();
         async move {
             let start = Instant::now();

@@ -188,7 +188,6 @@ impl NetworkConfig {
                 out.push(u);
             }
         };
-        let prefer_direct = self.has_proxy();
         let use_university = !mirrors.is_empty();
         let prefix_mirrors = mirrors.into_iter().map(|m| {
             // 尾斜杠归一化："https://gh-proxy.com" 等价带 "/"
@@ -203,7 +202,7 @@ impl NetworkConfig {
         // Temurin 的 GitHub 资产可映射到清华 Adoptium 镜像（白名单外，独立规则）
         let adoptium = tuna_adoptium_candidate(&parsed);
 
-        if prefer_direct {
+        if self.has_proxy() {
             push(url.to_string());
             for m in prefix_mirrors {
                 push(m);
@@ -1320,8 +1319,10 @@ mod mirror_tests {
     /// api.github.com 版本查询同样走镜像链（国内直连不稳定）
     #[test]
     fn test_api_github_mirrors() {
-        let mut n = NetworkConfig::default();
-        n.github_download_mirror = Some("https://gh-proxy.com".to_string());
+        let n = NetworkConfig {
+            github_download_mirror: Some("https://gh-proxy.com".to_string()),
+            ..Default::default()
+        };
         let api = "https://api.github.com/repos/a/b/releases?per_page=100";
         let c = n.download_candidates(api);
         assert_eq!(c.first().unwrap(), &format!("https://gh-proxy.com/{}", api));
@@ -1331,9 +1332,11 @@ mod mirror_tests {
     /// 配置 token 时 API 只走官方直连，不探测镜像
     #[test]
     fn test_api_github_token_uses_direct_only() {
-        let mut n = NetworkConfig::default();
-        n.github_download_mirror = Some("https://gh-proxy.com".to_string());
-        n.github_token = Some("token".to_string());
+        let n = NetworkConfig {
+            github_download_mirror: Some("https://gh-proxy.com".to_string()),
+            github_token: Some("token".to_string()),
+            ..Default::default()
+        };
         let api = "https://api.github.com/repos/a/b/releases";
         let c = n.download_candidates(api);
         assert_eq!(c, vec![api.to_string()]);
@@ -1342,9 +1345,11 @@ mod mirror_tests {
     /// token 只影响 API 域名；Release 资产下载仍走镜像
     #[test]
     fn test_release_downloads_still_use_mirrors_with_token() {
-        let mut n = NetworkConfig::default();
-        n.github_download_mirror = Some("https://gh-proxy.com".to_string());
-        n.github_token = Some("token".to_string());
+        let n = NetworkConfig {
+            github_download_mirror: Some("https://gh-proxy.com".to_string()),
+            github_token: Some("token".to_string()),
+            ..Default::default()
+        };
         let c = n.download_candidates(GH_ASSET);
         assert_eq!(
             c.first().unwrap(),
