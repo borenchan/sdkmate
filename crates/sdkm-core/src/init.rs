@@ -163,7 +163,7 @@ impl SdkManager {
         if is_china_mainland_timezone() {
             config.network.github_download_mirror = Some(DEFAULT_CN_GITHUB_MIRRORS.to_string());
             sink.success(
-                "China mainland timezone detected — GitHub download mirrors enabled by default (ghfast.top + edgeone + gh-proxy.com)"
+                "China mainland timezone detected — GitHub mirrors enabled by default (gh-proxy.org + edgeone + cdn + gh-proxy.com + ghfast.top)"
                     .to_string(),
             );
             sink.detail(

@@ -1,6 +1,7 @@
 // 版本数据缓存 + 网络获取(无 SDK 语义,纯传输层)
 
 use crate::config::NetworkConfig;
+use crate::probe::probe_parallel;
 use crate::report::EventSink;
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
@@ -63,6 +64,8 @@ const LAST_RESORT_ATTEMPTS: u32 = 2;
 /// connect_timeout 只管 TCP 建连，黑洞源可能在建连后长时间不发响应头；
 /// 有候选/备源时不该为一个源等到 connect_timeout(默认 30s) 才切换。
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
+/// 并行竞速胜出后的响应体读取上限（版本列表可达数 MB）
+const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 缓存优先的版本数据获取,带 TTL 与 API 兜底。
 ///
@@ -87,17 +90,14 @@ pub async fn fetch_version_data(
         return Ok(cached);
     }
 
-    // 候选源链：GitHub 白名单域名展开为「镜像前缀 + 高校镜像 + 直连」，
-    // 单个坏源不再吃掉整段重试时间（api.github.com 等非白名单 URL 只有一个候选）
+    // 候选源链：GitHub 白名单域名（含 api.github.com）展开为「镜像前缀 + 高校镜像 + 直连」，
+    // 多候选并行竞速，单个坏源不再吃掉整段重试时间
     let primary_candidates = network.download_candidates(&source.primary_url);
-    let secondary_candidates = source
-        .secondary_url
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(|s| network.download_candidates(s));
+    let secondary_url = source.secondary_url.as_deref().filter(|s| !s.is_empty());
+    let secondary_candidates = secondary_url.map(|s| network.download_candidates(s));
 
-    // token 只注入 GH API 请求（client 不再全局带 Authorization，防镜像下载泄露给第三方）；
-    // api.github.com 不在镜像白名单内，重写前后 URL 的"是否 GH API"判定等价
+    // token 只注入 host 恰为 api.github.com 的请求（client 不再全局带 Authorization；
+    // 镜像 URL 的 host 是代理域名，不会把 PAT 发给第三方）
     // 外层主备策略：主源有备援（多候选 / 配置了备源）时只给 1 次机会，失败立刻切；
     // 备源组内多候选同样 1 次；只有单候选的最后兜底才允许 1 次重试
     let primary_attempts = if primary_candidates.len() > 1 || secondary_candidates.is_some() {
@@ -105,9 +105,10 @@ pub async fn fetch_version_data(
     } else {
         LAST_RESORT_ATTEMPTS
     };
-    let primary_result = try_candidates(
+    let primary_result = fetch_from_candidates(
         client,
         &primary_candidates,
+        &source.primary_url,
         headers.clone(),
         sdk_label,
         "primary",
@@ -143,9 +144,10 @@ pub async fn fetch_version_data(
         } else {
             LAST_RESORT_ATTEMPTS
         };
-        let secondary_result = try_candidates(
+        let secondary_result = fetch_from_candidates(
             client,
             secondary_candidates,
+            secondary_url.unwrap_or_default(),
             headers,
             sdk_label,
             "secondary",
@@ -185,23 +187,109 @@ pub async fn fetch_version_data(
 
 /// GH API 请求附加 Authorization header（未配置 token 或非 GH API URL 则原样返回）
 ///
-/// token 不再走 client 全局 header（镜像开启时下载请求会把 token 发给第三方代理），
-/// 由本函数按 URL 判定精确注入。
+/// token 不再走 client 全局 header（镜像 URL 会把 token 发给第三方代理），
+/// 由本函数按 **host** 判定精确注入：镜像前缀 URL 的 host 是代理域名，即使路径里
+/// 带 `api.github.com` 也不会携带 token。
 fn with_github_token_if_api(
     mut headers: Option<HashMap<String, String>>,
     url: &str,
     network: &NetworkConfig,
 ) -> Option<HashMap<String, String>> {
-    let Some(token) = network.github_token.as_deref().filter(|t| !t.is_empty()) else {
+    let Some(token) = network.github_token.as_deref().filter(|t| !t.trim().is_empty()) else {
         return headers;
     };
-    if !url.contains("api.github.com/") {
+    if !url::Url::parse(url).is_ok_and(|u| u.host_str() == Some("api.github.com")) {
         return headers;
     }
     headers
         .get_or_insert_with(HashMap::new)
         .insert("Authorization".to_string(), format!("Bearer {}", token));
     headers
+}
+
+/// 候选组拉取：多候选并行竞速取首个成功，单候选走带重试的顺序请求。
+#[allow(clippy::too_many_arguments)] // 传输层管线参数天然多（client/候选/头/标签/sink/network/预算），打包反而模糊
+async fn fetch_from_candidates(
+    client: &Client,
+    candidates: &[String],
+    original_url: &str,
+    headers: Option<HashMap<String, String>>,
+    sdk_label: &str,
+    source_label: &str,
+    sink: &dyn EventSink,
+    network: &NetworkConfig,
+    single_attempts: u32,
+) -> Result<String> {
+    if candidates.len() <= 1 {
+        return try_candidates(
+            client,
+            candidates,
+            headers,
+            sdk_label,
+            source_label,
+            sink,
+            network,
+            single_attempts,
+        )
+        .await;
+    }
+
+    let per_url_headers: Vec<Option<HashMap<String, String>>> = candidates
+        .iter()
+        .map(|url| with_github_token_if_api(headers.clone(), url, network))
+        .collect();
+    let per_url_headers = std::sync::Arc::new(per_url_headers);
+    let client = client.clone();
+    let results = probe_parallel(candidates, true, move |idx, url| {
+        let client = client.clone();
+        let headers = per_url_headers[idx].clone();
+        async move { fetch_body_once(&client, &url, headers).await }
+    })
+    .await;
+
+    // 镜像探测失败属正常淘汰，不向 UI 报事件（否则每个坏镜像都是一条噪音）；
+    // 仅保留原始源（非镜像）的错误作为整组失败时的诊断信息
+    let mut original_err = None;
+    let mut last_err = None;
+    for (idx, result) in results {
+        match result {
+            Ok(body) => return Ok(body),
+            Err(e) => {
+                if candidates[idx] == original_url {
+                    original_err = Some(e);
+                } else {
+                    last_err = Some(e);
+                }
+            }
+        }
+    }
+    Err(original_err
+        .or(last_err)
+        .unwrap_or_else(|| anyhow::anyhow!("[{}] {} source has no candidates configured", sdk_label, source_label)))
+}
+
+/// 单候选一次性请求（并行竞速用，不做重试）
+async fn fetch_body_once(client: &Client, url: &str, headers: Option<HashMap<String, String>>) -> Result<String> {
+    let mut req = client.get(url);
+    if let Some(hdrs) = &headers {
+        for (k, v) in hdrs {
+            req = req.header(k.as_str(), v.as_str());
+        }
+    }
+    let resp = tokio::time::timeout(RESPONSE_TIMEOUT, req.send())
+        .await
+        .map_err(|_| anyhow::anyhow!("no response within {}s", RESPONSE_TIMEOUT.as_secs()))??;
+    let status = resp.status();
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(anyhow::anyhow!("rate-limited (HTTP {status})"));
+    }
+    if !status.is_success() {
+        return Err(anyhow::anyhow!("HTTP {status}"));
+    }
+    tokio::time::timeout(BODY_TIMEOUT, resp.text())
+        .await
+        .map_err(|_| anyhow::anyhow!("response body timeout after {}s", BODY_TIMEOUT.as_secs()))?
+        .context("failed to read response body")
 }
 
 /// 按候选顺序逐个尝试；`attempts` 由调用方按「有无备援」决定：
@@ -363,4 +451,24 @@ async fn try_url_with_retry(
     }
 
     bail!("[{}] {} source all retries exhausted", sdk_label, source_label);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_only_attached_to_official_api_host() {
+        let network = NetworkConfig {
+            github_token: Some("secret".to_string()),
+            ..Default::default()
+        };
+        let direct = with_github_token_if_api(None, "https://api.github.com/repos/a/b/releases", &network)
+            .expect("direct API request should carry headers");
+        assert_eq!(direct.get("Authorization").map(String::as_str), Some("Bearer secret"));
+
+        let mirrored =
+            with_github_token_if_api(None, "https://gh-proxy.com/https://api.github.com/repos/a/b/releases", &network);
+        assert!(mirrored.is_none(), "token must not be sent to mirror hosts");
+    }
 }

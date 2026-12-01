@@ -10,6 +10,7 @@ pub mod install;
 pub mod link;
 pub mod list;
 pub mod manager;
+mod probe;
 pub mod project_config;
 pub mod report;
 mod runtime;
