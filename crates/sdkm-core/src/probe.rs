@@ -71,12 +71,18 @@ mod tests {
             let candidates = urls(3);
             let started = std::time::Instant::now();
             let results = probe_parallel(&candidates, true, |idx, _url| async move {
-                tokio::time::sleep(Duration::from_millis(10 * (idx as u64 + 1))).await;
+                // idx=2 故意拖 2s：若未取消其余任务，总耗时会超过 1s 断言
+                let delay = if idx == 2 {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_millis(10 * (idx as u64 + 1))
+                };
+                tokio::time::sleep(delay).await;
                 Ok::<usize, ()>(idx)
             })
             .await;
             assert_eq!(results.first().map(|(idx, _)| *idx), Some(0));
-            assert!(started.elapsed() < Duration::from_millis(150));
+            assert!(started.elapsed() < Duration::from_secs(1));
         });
     }
 
@@ -89,8 +95,8 @@ mod tests {
                 Ok::<usize, ()>(idx)
             })
             .await;
-            assert_eq!(results.len(), 3);
-            assert_eq!(results[0].0, 2);
+            let order: Vec<usize> = results.into_iter().map(|(idx, _)| idx).collect();
+            assert_eq!(order, vec![2, 1, 0]);
         });
     }
 }
