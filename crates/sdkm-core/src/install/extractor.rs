@@ -454,8 +454,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn extract_zip_preserves_symlink_entries() {
-        use std::os::unix::fs::symlink_metadata;
-
         let temp = TempDir::new("zip_symlink");
         let archive_path = temp.path().join("demo.zip");
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -469,7 +467,7 @@ mod tests {
         let dest = temp.path().join("out");
         extract_archive(&archive_path, &dest, &NullProgress).unwrap();
         let link = dest.join("bin/tool-link");
-        assert!(symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("tool"));
         assert_eq!(fs::read(dest.join("bin/tool")).unwrap(), b"payload");
     }
