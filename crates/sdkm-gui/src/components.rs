@@ -481,12 +481,16 @@ pub fn sdk_table(
                 .on_click(cx.listener(move |app, _, _, cx| match action {
                     SdkTableAction::JumpAndSelect => {
                         app.sdk_page.selected = Some(idx);
+                        app.sdk_page.version_tab = VersionTab::Local;
+                        app.sdk_page.remote = None;
+                        app.sdk_page.remote_loading = false;
                         app.navigate(crate::app::Page::Sdk, cx);
                     }
                     SdkTableAction::Select => {
                         app.sdk_page.selected = Some(idx);
                         app.sdk_page.version_tab = VersionTab::Local;
                         app.sdk_page.remote = None;
+                        app.sdk_page.remote_loading = false;
                         cx.notify();
                     }
                 }))
