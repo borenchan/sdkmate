@@ -185,8 +185,9 @@ pub async fn fetch_version_data(
 
 /// GH API 请求附加 Authorization header（未配置 token 或非 GH API URL 则原样返回）
 ///
-/// token 不再走 client 全局 header（镜像开启时下载请求会把 token 发给第三方代理），
-/// 由本函数按 URL 判定精确注入。
+/// token 不再走 client 全局 header（镜像 URL 会把 token 发给第三方代理），
+/// 由本函数按 **host** 判定精确注入：镜像前缀 URL 的 host 是代理域名，即使路径里
+/// 带 `api.github.com` 也不会携带 token。
 fn with_github_token_if_api(
     mut headers: Option<HashMap<String, String>>,
     url: &str,
@@ -195,7 +196,7 @@ fn with_github_token_if_api(
     let Some(token) = network.github_token.as_deref().filter(|t| !t.is_empty()) else {
         return headers;
     };
-    if !url.contains("api.github.com/") {
+    if !url::Url::parse(url).is_ok_and(|u| u.host_str() == Some("api.github.com")) {
         return headers;
     }
     headers
@@ -363,4 +364,24 @@ async fn try_url_with_retry(
     }
 
     bail!("[{}] {} source all retries exhausted", sdk_label, source_label);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_only_attached_to_official_api_host() {
+        let network = NetworkConfig {
+            github_token: Some("secret".to_string()),
+            ..Default::default()
+        };
+        let direct = with_github_token_if_api(None, "https://api.github.com/repos/a/b/releases", &network)
+            .expect("direct API request should carry headers");
+        assert_eq!(direct.get("Authorization").map(String::as_str), Some("Bearer secret"));
+
+        let mirrored =
+            with_github_token_if_api(None, "https://gh-proxy.com/https://api.github.com/repos/a/b/releases", &network);
+        assert!(mirrored.is_none(), "token must not be sent to mirror hosts");
+    }
 }

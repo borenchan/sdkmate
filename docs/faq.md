@@ -67,7 +67,7 @@ sdkm config set sdk.tomcat.download_url "https://mirrors.huaweicloud.com/apache/
   sdkm config set network.github_download_mirror "https://ghfast.top/, https://gh-proxy.com/"
   ```
 
-  下载前会并行探测各候选源并选最快的，失败自动切换并断点续传；除配置的镜像前缀外，Temurin（Java）还会走清华 Adoptium 镜像（仅每个 feature 的最新 patch），其他 GitHub Release 资产会尝试清华/北外/中科大的 `github-release` 镜像（白名单仓库、仅最新 release，如 USTC 的 astral-sh Python），全部不可用时回退直连。只重写 `github.com` 等白名单域名，`api.github.com` 不受影响。
+  下载前会并行探测各候选源并选最快的，失败自动切换并断点续传；版本查询（`api.github.com`）同样按镜像顺序逐个尝试，直连兜底。除配置的镜像前缀外，Temurin（Java）还会走清华 Adoptium 镜像（仅每个 feature 的最新 patch），其他 GitHub Release 资产会尝试清华/北外/中科大的 `github-release` 镜像（白名单仓库、仅最新 release，如 USTC 的 astral-sh Python），全部不可用时回退直连。配置了 `github_token` 时 API 直连优先，token 只发给 `api.github.com` 官方域名，不会随镜像请求外发。
 - **Node.js / Maven / Tomcat 官方源慢**：内置 SDK 已带华为云备源（Node `/nodejs/`、Maven/Tomcat `/apache/`），与官方源同名同路径，下载时探测选最快，无需手工配置。
 - **限流**（`GitHub API returned HTTP 403/429`）：配置 token：
 
