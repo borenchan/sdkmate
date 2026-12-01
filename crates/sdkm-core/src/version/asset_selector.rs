@@ -199,7 +199,7 @@ mod tests {
         assert!(pick_asset(&assets, "cmake").is_none());
     }
 
-    fn expected_asset(assets: &[(&str, &str)]) -> &str {
+    fn expected_asset<'a>(assets: &'a [(&'a str, &'a str)], prefix: &str) -> &'a str {
         let candidates: Vec<AssetCandidate<'_>> = assets
             .iter()
             .map(|(name, url)| AssetCandidate {
@@ -207,9 +207,7 @@ mod tests {
                 download_url: url,
             })
             .collect();
-        let picked = pick_asset(&candidates, "opencode")
-            .or_else(|| pick_asset(&candidates, "pi"))
-            .expect("host asset should be present");
+        let picked = pick_asset(&candidates, prefix).expect("host asset should be present");
         picked.name
     }
 
@@ -232,7 +230,7 @@ mod tests {
             ("linux", "arm64") => "tool-linux-arm64.tar.xz",
             other => panic!("unexpected host {other:?}"),
         };
-        assert_eq!(expected_asset(&assets), expected);
+        assert_eq!(expected_asset(&assets, "tool"), expected);
     }
 
     #[test]
@@ -262,7 +260,7 @@ mod tests {
             ("linux", "arm64") => "opencode-linux-arm64.tar.gz",
             other => panic!("unexpected host {other:?}"),
         };
-        assert_eq!(expected_asset(&assets), expected);
+        assert_eq!(expected_asset(&assets, "opencode"), expected);
     }
 
     #[test]
@@ -286,6 +284,40 @@ mod tests {
             ("linux", "arm64") => "pi-linux-arm64.tar.gz",
             other => panic!("unexpected host {other:?}"),
         };
-        assert_eq!(expected_asset(&assets), expected);
+        assert_eq!(expected_asset(&assets, "pi"), expected);
+    }
+
+    #[test]
+    fn codex_assets_require_package_bundle() {
+        let assets = [
+            ("codex-aarch64-apple-darwin.tar.gz", "raw-mac-arm"),
+            ("codex-x86_64-pc-windows-msvc.exe.zip", "raw-win-x64"),
+            ("codex-app-server-package-x86_64-apple-darwin.tar.gz", "app-server-mac"),
+            ("codex-package-aarch64-apple-darwin.tar.gz", "package-mac-arm"),
+            ("codex-package-aarch64-pc-windows-msvc.tar.gz", "package-win-arm"),
+            ("codex-package-aarch64-unknown-linux-musl.tar.gz", "package-linux-arm"),
+            ("codex-package-x86_64-apple-darwin.tar.gz", "package-mac-x64"),
+            ("codex-package-x86_64-pc-windows-msvc.tar.gz", "package-win-x64"),
+            ("codex-package-x86_64-unknown-linux-musl.tar.gz", "package-linux-x64"),
+            ("codex-package_SHA256SUMS", "sums"),
+        ];
+        let candidates: Vec<AssetCandidate<'_>> = assets
+            .iter()
+            .map(|(name, url)| AssetCandidate {
+                name,
+                download_url: url,
+            })
+            .collect();
+        let picked = pick_asset(&candidates, "codex-package").expect("host package should be present");
+        let expected = match (HOST_OS, HOST_ARCH) {
+            ("windows", "x64") => "codex-package-x86_64-pc-windows-msvc.tar.gz",
+            ("windows", "arm64") => "codex-package-aarch64-pc-windows-msvc.tar.gz",
+            ("darwin", "x64") => "codex-package-x86_64-apple-darwin.tar.gz",
+            ("darwin", "arm64") => "codex-package-aarch64-apple-darwin.tar.gz",
+            ("linux", "x64") => "codex-package-x86_64-unknown-linux-musl.tar.gz",
+            ("linux", "arm64") => "codex-package-aarch64-unknown-linux-musl.tar.gz",
+            other => panic!("unexpected host {other:?}"),
+        };
+        assert_eq!(picked.name, expected);
     }
 }

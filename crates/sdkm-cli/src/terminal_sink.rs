@@ -135,9 +135,7 @@ fn build_progress(kind: ProgressKind, title: String) -> ProgressBar {
         ProgressKind::ExtractTarGz | ProgressKind::ExtractTarXz | ProgressKind::Resolve | ProgressKind::Verify => {
             // 三种场景仅模板差异：归档解压青转带耗时、resolve 蓝转、verify 青转（均迁自 install/progress.rs）
             let template = match kind {
-                ProgressKind::ExtractTarGz | ProgressKind::ExtractTarXz => {
-                    "📦 {msg} {spinner:.cyan} ⏱{elapsed:>4}"
-                }
+                ProgressKind::ExtractTarGz | ProgressKind::ExtractTarXz => "📦 {msg} {spinner:.cyan} ⏱{elapsed:>4}",
                 ProgressKind::Resolve => "🔍 {msg} {spinner:.blue}",
                 _ => "🔐 {msg} {spinner:.cyan}",
             };

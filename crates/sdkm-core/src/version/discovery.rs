@@ -1437,7 +1437,9 @@ mod tests {
         assert_eq!(versions, vec!["3.50.1", "3.47.9"]);
         assert_eq!(
             windows[0].download_url.as_deref(),
-            Some("https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.1-stable.zip")
+            Some(
+                "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.1-stable.zip"
+            )
         );
         assert_eq!(fuzzy_match_version(&windows, "3.50").unwrap().full_version, "3.50.1");
 
@@ -1445,7 +1447,9 @@ mod tests {
         assert_eq!(mac_arm.len(), 1);
         assert_eq!(
             mac_arm[0].download_url.as_deref(),
-            Some("https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.1-stable.zip")
+            Some(
+                "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.1-stable.zip"
+            )
         );
     }
 

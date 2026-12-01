@@ -73,5 +73,24 @@ pub const VAULT: SdkSeed = SdkSeed::gh_cdn(
     &["vault"],
 );
 
+// Nacos 发布包与 OS/arch 无关，GitHub 资产选择器不会匹配，走版本号直链模板。
+// Java 运行时、初始化和服务生命周期不在 sdkm 管理范围；bin/ 只有启动脚本，不入 PATH。
+pub const NACOS: SdkSeed = SdkSeed {
+    name: "nacos",
+    variant: None,
+    version_url: "https://api.github.com/repos/alibaba/nacos/releases",
+    version_fallback_url: None,
+    download_url: Some("https://github.com/alibaba/nacos/releases/download/{version}/nacos-server-{version}.tar.gz"),
+    download_fallback_url: None,
+    bin_dir: Some("bin"),
+    os_style: OsStyle::Default,
+    arch_style: ArchStyle::Default,
+    primary_executables: &["startup"],
+    asset_prefix: Some("nacos"),
+    extra_vars: &[],
+    extra_paths: &[],
+    add_to_path: false,
+};
+
 /// 归档式中间件 / 服务器软件分类的全部种子（新增中间件在这里追加）
-pub static SEEDS: &[&SdkSeed] = &[&TOMCAT, &CADDY, &TRAEFIK, &ETCD, &CONSUL, &VAULT, &DUCKDB];
+pub static SEEDS: &[&SdkSeed] = &[&TOMCAT, &CADDY, &TRAEFIK, &ETCD, &CONSUL, &VAULT, &DUCKDB, &NACOS];

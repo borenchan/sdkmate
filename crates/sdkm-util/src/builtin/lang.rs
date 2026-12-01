@@ -93,15 +93,22 @@ pub const GO: SdkSeed = SdkSeed {
 pub const FLUTTER: SdkSeed = SdkSeed {
     name: "flutter",
     variant: Some(BuiltinSdk::Flutter),
-    // 官方发布元数据按宿主平台拆分；版本号与 stable 过滤由 FlutterDiscovery 处理。
+    // 国内镜像与官方结构一致；主源镜像优先，官方源兜底。
+    // 版本号与 stable 过滤由 FlutterDiscovery 处理。
     version_url: if cfg!(target_os = "windows") {
-        "https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json"
+        "https://storage.flutter-io.cn/flutter_infra_release/releases/releases_windows.json"
     } else if cfg!(target_os = "macos") {
-        "https://storage.googleapis.com/flutter_infra_release/releases/releases_macos.json"
+        "https://storage.flutter-io.cn/flutter_infra_release/releases/releases_macos.json"
     } else {
-        "https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json"
+        "https://storage.flutter-io.cn/flutter_infra_release/releases/releases_linux.json"
     },
-    version_fallback_url: None,
+    version_fallback_url: if cfg!(target_os = "windows") {
+        Some("https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json")
+    } else if cfg!(target_os = "macos") {
+        Some("https://storage.googleapis.com/flutter_infra_release/releases/releases_macos.json")
+    } else {
+        Some("https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json")
+    },
     download_url: None,
     download_fallback_url: None,
     // 归档顶层为 flutter/，归一化后 bin/ 位于版本根目录。

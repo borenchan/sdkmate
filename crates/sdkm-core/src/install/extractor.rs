@@ -68,7 +68,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) ->
         let is_symlink = entry.is_symlink();
 
         if is_symlink {
-            extract_zip_symlink(&mut entry, &out_path, i)?;
+            extract_zip_symlink(&mut entry, &out_path, dest_dir, i)?;
         } else if entry.is_dir() {
             fs::create_dir_all(&out_path).context(format!("Failed to create directory: {}", out_path.display()))?;
         } else {
@@ -105,6 +105,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) ->
 fn extract_zip_symlink(
     entry: &mut zip::read::ZipFile<'_>,
     out_path: &Path,
+    dest_dir: &Path,
     index: usize,
 ) -> Result<()> {
     const MAX_LINK_TARGET: u64 = 8192;
@@ -123,15 +124,23 @@ fn extract_zip_symlink(
     }
     let target = String::from_utf8(target).context(format!("zip symlink target is not UTF-8 at #{}", index))?;
 
+    // 防止恶意归档用 `../` 或绝对路径把后续写入带出解压目录。
+    let resolved_target = normalize_link_path(&out_path.parent().unwrap_or(dest_dir).join(&target));
+    if target.is_empty() || !resolved_target.starts_with(dest_dir) {
+        bail!(
+            "zip symlink entry escapes extraction directory at #{}: {} -> {}",
+            index,
+            out_path.display(),
+            target
+        );
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
 
-        symlink(&target, out_path).context(format!(
-            "Failed to create symlink {} -> {}",
-            out_path.display(),
-            target
-        ))?;
+        symlink(&target, out_path).context(format!("Failed to create symlink {} -> {}", out_path.display(), target))?;
+        Ok(())
     }
 
     #[cfg(not(unix))]
@@ -142,8 +151,20 @@ fn extract_zip_symlink(
             target
         );
     }
+}
 
-    Ok(())
+fn normalize_link_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 /// 解压 .tar.gz 文件
@@ -377,9 +398,12 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::report::NullProgress;
-    use std::io::{Cursor, Write};
+    use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     use xz_native::compat::write::XzEncoder;
+
+    #[cfg(unix)]
+    use std::io::Cursor;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -388,12 +412,7 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "sdkm_extractor_{}_{}_{}",
-                tag,
-                std::process::id(),
-                id
-            ));
+            let path = std::env::temp_dir().join(format!("sdkm_extractor_{}_{}_{}", tag, std::process::id(), id));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             Self(path)
@@ -453,6 +472,24 @@ mod tests {
         assert!(symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("tool"));
         assert_eq!(fs::read(dest.join("bin/tool")).unwrap(), b"payload");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_zip_rejects_symlink_escape() {
+        let temp = TempDir::new("zip_symlink_escape");
+        let archive_path = temp.path().join("demo.zip");
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.add_symlink("bin/evil", "../../outside", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        fs::write(&archive_path, zip.finish().unwrap().into_inner()).unwrap();
+
+        let dest = temp.path().join("out");
+        let error = extract_archive(&archive_path, &dest, &NullProgress).unwrap_err();
+        assert!(
+            format!("{error}").contains("escapes extraction directory"),
+            "unexpected error: {error}"
+        );
     }
 }
 

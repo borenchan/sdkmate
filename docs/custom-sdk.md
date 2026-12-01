@@ -2,7 +2,7 @@
 
 > 读者：普通用户；贡献者可参考文末的内置名单。
 
-sdkm 内置 42 个 SDK（Java、Node.js、Python、Maven、Go、Tomcat 等运行时，加 bun/deno/uv/claude-code/gh/helm/terraform/fzf/ripgrep/k9s 等引擎型工具，完整名单见[内置 SDK 名单](#内置-sdk-名单按类别)）。除此之外，任何工具都能注册为自定义 SDK，纳入 `sdkm` 统一管理——安装、切换、环境变量、卸载与内置 SDK 完全一致。
+sdkm 内置 47 个 SDK（Java、Node.js、Python、Maven、Go、Flutter、Tomcat 等运行时，加 bun/deno/uv/claude-code/codex/opencode/pi/gh/helm/terraform/fzf/ripgrep/k9s 等引擎型工具，完整名单见[内置 SDK 名单](#内置-sdk-名单按类别)）。除此之外，任何工具都能注册为自定义 SDK，纳入 `sdkm` 统一管理——安装、切换、环境变量、卸载与内置 SDK 完全一致。
 
 本文档讲解：如何判断你的 SDK 属于哪种接入形态、每个字段怎么配、哪些形态支持远程安装、哪些仅支持本地导入，以及 CLI 与 GUI 两条操作路径。配置项完整含义见 [configuration.md](./configuration.md)；"什么工具适合接入 sdkm、怎么成为内置 SDK"见 [SDK 接入说明](./sdk-onboarding.md)。
 
@@ -239,13 +239,13 @@ CLI 能做的，GUI 设置页同样能做（两者读写同一份 `config.toml`�
 sdkm config remove-sdk <NAME>
 ```
 
-内置 SDK 不可移除（共 42 个，完整名单见下一节）。
+内置 SDK 不可移除（共 47 个，完整名单见下一节）。
 
 移除只删除 `config.toml` 中的条目，不会删除 `store/` 下已下载的文件。
 
 ## 内置 SDK 名单（按类别）
 
-sdkm 内置 42 个 SDK，按用途分四类。想让某个工具从"自定义"升级为"所有人开箱可用"的内置 SDK，见 [SDK 接入说明](./sdk-onboarding.md)。
+sdkm 内置 47 个 SDK，按用途分四类。想让某个工具从"自定义"升级为"所有人开箱可用"的内置 SDK，见 [SDK 接入说明](./sdk-onboarding.md)。
 
 ### 语言 SDK / Runtime
 
@@ -255,6 +255,7 @@ sdkm 内置 42 个 SDK，按用途分四类。想让某个工具从"自定义"�
 | `node` | `node`、`npm` | Windows 二进制在根目录，Unix 在 `bin/` |
 | `python` | `python`、`python3` | python-build-standalone 构建，Windows 额外 PATH 含 `Scripts` |
 | `go` | `go`、`gofmt` | 备源 `golang.google.cn` |
+| `flutter` | `flutter`、`dart` | 国内镜像主源、官方源兜底；不代装 Git；当前官方仅发布 Windows x64、Linux x64、macOS x64/arm64 |
 | `deno` | `deno` | GitHub Releases |
 
 ### 开发工具链
@@ -296,6 +297,9 @@ sdkm 内置 42 个 SDK，按用途分四类。想让某个工具从"自定义"�
 | `grpcurl` | `grpcurl` | gRPC 调试 |
 | `temporal` | `temporal-server` | Temporal 服务端二进制 |
 | `age` | `age`、`age-keygen` | 加密工具 |
+| `codex` | `codex` | OpenAI Codex CLI；资产前缀 `codex-package`，二进制在 `bin/` |
+| `opencode` | `opencode` | AI 编程 CLI；排除 desktop/baseline 资产 |
+| `pi` | `pi` | AI 编程 CLI；排除 source 包 |
 
 ### 归档式中间件 / 服务器软件（选择性支持）
 
@@ -310,6 +314,7 @@ sdkm 内置 42 个 SDK，按用途分四类。想让某个工具从"自定义"�
 | `consul` | `consul` | 组合模式 |
 | `vault` | `vault` | 组合模式 |
 | `duckdb` | `duckdb` | 资产名前缀是 `duckdb_cli` |
+| `nacos` | `startup` | `add_to_path = false`；只下载/切换服务包，不代装 Java、不初始化、不管理服务生命周期 |
 
 > 名单随版本演进，以 `sdkm config list` 实际输出为准。
 
