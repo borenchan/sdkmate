@@ -348,6 +348,7 @@ sdkm config edit                                      # 用编辑器打开 confi
 
 ```bash
 sdkm doctor
+sdkm doctor --fix   # Windows：把被历史版本写成 REG_SZ 的机器 PATH 修复为 REG_EXPAND_SZ（需管理员）
 ```
 
 报告分节：
@@ -359,7 +360,9 @@ sdkm doctor
 | `shell & env persistence` | 检测到的 shell、各 profile 的 hook 注册状态、托管 env 文件（仅 Unix） |
 | `network config` | 代理 / SSL 校验 / 超时 / 缓存 TTL / GitHub Token（敏感值只报 set/unset，不打印内容） |
 | `installed SDKs` | 已安装 SDK 及其当前版本（标题带 `已安装 / 已注册` 总数） |
-| `health checks` | 符号链接目标有效性、PATH 中是否有 sdkm links 条目、已装 SDK 的 `extra_vars` 实际值、`SDKM_HOME` 与 exe 目录是否一致 |
+| `health checks` | 机器 PATH 注册表类型（仅 Windows，issue #56）、符号链接目标有效性、PATH 中是否有 sdkm links 条目、已装 SDK 的 `extra_vars` 实际值、`SDKM_HOME` 与 exe 目录是否一致 |
+
+`--fix` 只处理“机器 PATH 是 `REG_SZ` 且含未展开 `%VAR%`”这一种已知损坏：只改注册表类型、不改路径内容，执行后需重开终端。健康或无需修复时直接返回。
 
 需要提 issue 时，把整份报告粘贴进 issue 正文即可。
 

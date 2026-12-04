@@ -9,6 +9,8 @@
 use crate::config::SdkmConfig;
 #[cfg(unix)]
 use crate::env::env_file_path;
+#[cfg(windows)]
+use crate::env::inspect_machine_path;
 use crate::manager::SdkManager;
 use crate::shell::check_shell_hook;
 use anyhow::Result;
@@ -228,6 +230,28 @@ fn section_installed_sdks(manager: &SdkManager, lines: &mut Vec<DoctorLine>) {
 /// 环境健康检查（只读，每项独立 ✅/⚠️/❌）
 fn section_health_check(config: &SdkmConfig, lines: &mut Vec<DoctorLine>) {
     lines.push(line(DoctorLevel::Info, "health checks"));
+
+    // Windows 机器 PATH 注册表类型（issue #56：REG_EXPAND_SZ 被历史版本写成 REG_SZ）
+    #[cfg(windows)]
+    match inspect_machine_path() {
+        Ok(status) if status.is_broken() => lines.push(line(
+            DoctorLevel::Error,
+            format!(
+                "machine PATH registry: {} with unexpanded {} — fix: run `sdkm doctor --fix` as administrator",
+                status.kind,
+                status.unexpanded_refs.join(", ")
+            ),
+        )),
+        Ok(status) if !status.expandable => lines.push(line(
+            DoctorLevel::Detail,
+            format!("machine PATH registry: {} (no expandable refs)", status.kind),
+        )),
+        Ok(status) => lines.push(line(
+            DoctorLevel::Success,
+            format!("machine PATH registry: {} (expandable refs preserved)", status.kind),
+        )),
+        Err(e) => lines.push(line(DoctorLevel::Warning, format!("machine PATH registry: unreadable ({e:#})"))),
+    }
 
     // 1. symlink 目录各链接目标有效性
     if let Ok(links) = config.resolved_symlink_dir() {

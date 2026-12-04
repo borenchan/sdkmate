@@ -6,7 +6,9 @@ use sdkm_util::consts::ENV_PATH;
 use std::collections::HashMap;
 use windows_sys::Win32::UI::WindowsAndMessaging::HWND_BROADCAST;
 use winreg::RegKey;
-use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
+use winreg::RegValue;
+use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ};
+use winreg::types::{FromRegValue, ToRegValue};
 
 pub struct WindowsEnvOperation;
 
@@ -15,7 +17,7 @@ impl EnvOperation for WindowsEnvOperation {
         let key = open_env_key(true)?;
         let mut actions = Vec::with_capacity(envs.len());
         for (env_key, env_val) in envs {
-            key.set_value(env_key, env_val)?;
+            set_env_string_preserving_kind(&key, env_key, env_val)?;
             actions.push(EnvAction::EnvSet {
                 key: env_key.clone(),
                 value: env_val.clone(),
@@ -38,7 +40,7 @@ impl EnvOperation for WindowsEnvOperation {
 
         // 前置添加 sdkm 路径，确保优先级最高
         let new_value = format!("{};{}", sdk_path, current);
-        key.set_value(ENV_PATH, &new_value)?;
+        set_env_string_preserving_kind(&key, ENV_PATH, &new_value)?;
         broadcast_env_change();
         Ok(vec![EnvAction::PathAdded {
             path: sdk_path.to_string(),
@@ -65,7 +67,7 @@ impl EnvOperation for WindowsEnvOperation {
         if new_value == current {
             return Ok(Vec::new());
         }
-        key.set_value(ENV_PATH, &new_value)?;
+        set_env_string_preserving_kind(&key, ENV_PATH, &new_value)?;
         broadcast_env_change();
         Ok(vec![EnvAction::PathRemoved {
             path: target.to_string(),
@@ -97,7 +99,7 @@ impl EnvOperation for WindowsEnvOperation {
         for (env_key, old_val) in old_envs {
             if let Some(val) = old_val {
                 // 有旧值，写回注册表
-                reg_key.set_value(env_key, val)?;
+                set_env_string_preserving_kind(&reg_key, env_key, val)?;
                 actions.push(EnvAction::EnvRestored {
                     key: env_key.clone(),
                     value: val.clone(),
@@ -119,6 +121,120 @@ impl EnvOperation for WindowsEnvOperation {
 
 // HKLM 的系统 Environment：系统级环境变量，需管理员权限
 const ENV_KEY: &str = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+
+/// 写环境变量字符串，保留原值的 `REG_EXPAND_SZ` 类型（issue #56）。
+///
+/// `RegKey::set_value` 对 `String` 固定写 `REG_SZ`。系统 PATH 等值常用
+/// `REG_EXPAND_SZ` 保存 `%SystemRoot%` 引用；一旦类型被覆盖，新进程会拿到
+/// 未展开的字面量 PATH，系统命令随之失效。这里按原类型写回；值不存在或
+/// 原类型不是 `REG_EXPAND_SZ` 时仍写 `REG_SZ`。
+fn set_env_string_preserving_kind(key: &RegKey, name: &str, value: &str) -> std::io::Result<()> {
+    let vtype = match key.get_raw_value(name) {
+        Ok(raw) if raw.vtype == REG_EXPAND_SZ => REG_EXPAND_SZ,
+        _ => REG_SZ,
+    };
+    let raw = RegValue {
+        vtype,
+        bytes: value.to_reg_value().bytes,
+    };
+    key.set_raw_value(name, &raw)
+}
+
+/// 机器级 PATH 的注册表健康状态（只读诊断，issue #56）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachinePathStatus {
+    /// 注册表值类型名（`REG_SZ` / `REG_EXPAND_SZ` 等）
+    pub kind: String,
+    /// 原值类型是否支持展开环境变量引用
+    pub expandable: bool,
+    /// 值中仍以 `%VAR%` 形式存在、但不会被系统展开的引用（去重排序）
+    pub unexpanded_refs: Vec<String>,
+}
+
+impl MachinePathStatus {
+    /// `REG_SZ` 且含 `%VAR%`：系统命令会找不到，属于 issue #56 的破坏形态
+    pub fn is_broken(&self) -> bool {
+        !self.expandable && !self.unexpanded_refs.is_empty()
+    }
+}
+
+/// 读取机器 PATH 的原始类型与未展开引用（只读，不修改注册表）
+pub fn inspect_machine_path() -> Result<MachinePathStatus> {
+    let key = open_env_key(false)?;
+    let raw = key.get_raw_value(ENV_PATH)?;
+    let value = String::from_reg_value(&raw).unwrap_or_default();
+    Ok(MachinePathStatus {
+        kind: format!("{:?}", raw.vtype),
+        expandable: raw.vtype == REG_EXPAND_SZ,
+        unexpanded_refs: unexpanded_refs(&value),
+    })
+}
+
+/// 把被历史版本写成 `REG_SZ`、且仍含未展开 `%VAR%` 的机器 PATH 改回 `REG_EXPAND_SZ`。
+///
+/// 只改类型、不改内容；返回 `true` 表示本次执行了修复，`false` 表示无需修复。
+pub fn repair_machine_path_type() -> Result<bool> {
+    // 先只读判断，健康机器无需管理员权限也能直接返回
+    let read_key = open_env_key(false)?;
+    let raw = read_key.get_raw_value(ENV_PATH)?;
+    if raw.vtype != REG_SZ {
+        return Ok(false);
+    }
+    let value = String::from_reg_value(&raw).unwrap_or_default();
+    if unexpanded_refs(&value).is_empty() {
+        return Ok(false);
+    }
+    drop(read_key);
+
+    let key = open_env_key(true)?;
+    let repaired = repair_path_kind(&key)?;
+    if repaired {
+        broadcast_env_change();
+    }
+    Ok(repaired)
+}
+
+fn repair_path_kind(key: &RegKey) -> std::io::Result<bool> {
+    let raw = key.get_raw_value(ENV_PATH)?;
+    if raw.vtype != REG_SZ {
+        return Ok(false);
+    }
+    let value = String::from_reg_value(&raw).unwrap_or_default();
+    if unexpanded_refs(&value).is_empty() {
+        return Ok(false);
+    }
+    let fixed = RegValue {
+        vtype: REG_EXPAND_SZ,
+        bytes: raw.bytes,
+    };
+    key.set_raw_value(ENV_PATH, &fixed)?;
+    Ok(true)
+}
+
+/// 找出字符串中未展开的 `%VAR%` 引用。
+///
+/// 只保留当前进程环境里真实存在的变量名，避免把普通路径里的 `%` 误报成问题。
+pub fn unexpanded_refs(value: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        let after_start = &rest[start + 1..];
+        let Some(end) = after_start.find('%') else {
+            break;
+        };
+        let name = &after_start[..end];
+        let valid = !name.is_empty()
+            && !name.chars().any(|c| matches!(c, '\\' | '/' | ';' | '%' | ' '))
+            && std::env::var(name).is_ok();
+        if valid {
+            refs.push(format!("%{name}%"));
+        }
+        rest = &after_start[end + 1..];
+    }
+    refs.sort();
+    refs.dedup();
+    refs
+}
 
 fn open_env_key(write: bool) -> Result<RegKey> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
