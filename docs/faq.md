@@ -105,6 +105,49 @@ Remove-Item Env:SDKM_ACTIVE_JAVA  # PowerShell
 
 **处理**：以管理员身份运行终端或 `sdkm-gui`（GUI 引导页提供「以管理员身份重启」）。`switch` / `init` 均受影响。
 
+## Windows 系统命令找不到（`chcp` / `net` / `mklink` / `at`）
+
+**现象**：终端报 `'chcp' 不是内部或外部命令`，中文 bat 因 `chcp` 失败乱码；PATH 里的 `%SystemRoot%\system32` 没有被展开。
+
+**原因**：sdkm 0.6.4 及更早版本写机器 PATH 时，把注册表值类型从 `REG_EXPAND_SZ` 覆盖成了 `REG_SZ`（[issue #56](https://github.com/borenchan/sdkmate/issues/56)）。`REG_SZ` 中的 `%...%` 不会展开，新启动的进程会拿到字面量 PATH。
+
+**先确认是否命中**（普通 PowerShell 即可，只读）：
+
+```powershell
+$k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+  'SYSTEM\CurrentControlSet\Control\Session Manager\Environment')
+$k.GetValueKind('Path')   # ExpandString = 健康；String = 类型已被改写
+$k.GetValue('Path', $null,
+  [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+```
+
+- `ExpandString`：没有被本问题破坏。
+- `String` 且内容含 `%SystemRoot%` 等引用：已受影响。
+- `String` 但内容已是 `C:\Windows\...` 全展开路径：功能正常，无需处理（并非本问题造成）。
+
+**恢复**（管理员终端，任选其一）：
+
+```bash
+sdkm doctor --fix
+```
+
+或手动执行（只改类型、不改路径内容）：
+
+```powershell
+$k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+  'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
+$v = $k.GetValue('Path', $null,
+  [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+if ($null -eq $v) { throw 'PATH value not found' }
+$k.SetValue('Path', [string]$v,
+  [Microsoft.Win32.RegistryValueKind]::ExpandString)
+$k.Close()
+```
+
+执行后重启（或注销重新登录），让新进程拿到展开后的 PATH。若系统命令已不可用，可用完整路径启动 PowerShell：`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`，再以管理员身份运行（或在任务管理器 → 运行新任务中勾选“以系统管理权限创建此任务”）。
+
+> 修复后的版本会保留原注册表类型；`sdkm doctor` 的 `health checks` 会报告 `machine PATH registry` 状态。
+
 ## 卸载版本后目录还在 / 卸载失败
 
 **原因**：版本目录被其他进程或杀毒软件占用，删除部分完成后中止。

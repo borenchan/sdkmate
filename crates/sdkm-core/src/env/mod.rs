@@ -125,7 +125,10 @@ pub fn split_path_entries(path: &str) -> Vec<String> {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::WindowsEnvOperation as OsEnvOperation;
+pub use windows::{
+    MachinePathStatus, WindowsEnvOperation as OsEnvOperation, inspect_machine_path, repair_machine_path_type,
+    unexpanded_refs,
+};
 
 #[cfg(unix)]
 mod unix;

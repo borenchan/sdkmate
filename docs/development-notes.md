@@ -34,6 +34,7 @@
 - **配置默认值升级策略（2026-11-25）**：不做版本号迁移。`read_from_disk` 只补缺失的内置 SDK 条目与已有条目**空缺**的源地址字段（`merge_seed_defaults`，常态零分配、有改动才写回一次）；默认值**变更**不自动覆盖，由用户 `sdkm config reset network|network.<key>|sdks|sdk.<name>|sdk.<name>.<field>` 显式恢复。reset 保留 `current_version`、跳过自定义 SDK、`network` 整组不重置 `github_token`（单键可指定）。不提供 reset all：`symlink_dir` 变更会遗留旧 PATH 条目（switch 只加不删），无跨目录重建机制，用户已否决
 - Rust 完全缺失内置源配置条目
 - **Windows 需管理员运行**：环境变量与 PATH 写入 `HKEY_LOCAL_MACHINE`，符号链接创建需 `SeCreateSymbolicLinkPrivilege`（管理员或开发者模式），`init`/`switch` 需管理员权限
+- **Windows 环境变量写入必须保留注册表值类型（2026-12-04，issue #56）**：`RegKey::set_value` 对 `String`/`&str` 固定写 `REG_SZ`，会把系统 PATH 原有的 `REG_EXPAND_SZ` 覆盖掉，导致 `%SystemRoot%` 等引用不再展开、新进程 `chcp`/`net` 等系统命令失效。所有写 HKLM Environment 的路径（`add_sdk_path`/`remove_sdk_path`/`set_sdk_envs`/`restore_sdk_envs`）统一走 `set_env_string_preserving_kind`：读 `get_raw_value().vtype`，原值为 `REG_EXPAND_SZ` 时用 `set_raw_value` 按原类型写回。回归验证用 HKCU 临时键，禁止改真实 HKLM PATH
 - Unix 环境变量操作使用 `unsafe { env::set_var() }`，在 Rust 2024 edition 中属于 UB（功能生效，彻底修复需 shim 模式重构或用户手动 source）
 - Python 版本解析 `per_page=100` 仅获取最近 100 个 release（仅备源 GitHub API 有限制，主源 uv metadata 无此问题）
 - Rust 工具链通过 `rust-toolchain.toml` 固定为 1.98（edition 2024；gpui-kit 0.9 依赖 slice_as_array，需 stable 1.97+）
