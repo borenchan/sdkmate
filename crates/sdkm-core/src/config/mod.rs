@@ -428,9 +428,9 @@ impl SdkmConfig {
                 }
                 Some(index) => {
                     let conf = &mut self.sdks[index];
-                    // None/空串都视为未设置（老配置里该字段可能根本不存在）
+                    // None = 老配置缺字段，补种子默认值；空串 = 用户显式关闭该源，保留。
                     let fill = |dst: &mut Option<String>, src: &str| {
-                        if !src.is_empty() && dst.as_deref().is_none_or(|v| v.trim().is_empty()) {
+                        if !src.is_empty() && dst.is_none() {
                             *dst = Some(src.to_string());
                             true
                         } else {
@@ -1629,5 +1629,21 @@ mod reset_tests {
 
         // 幂等：再跑无改动
         assert!(!config.merge_seed_defaults());
+    }
+
+    #[test]
+    fn merge_seed_defaults_preserves_explicit_empty_strings() {
+        let mut config = SdkmConfig::default();
+        let maven = config.sdks.iter_mut().find(|s| s.name == "maven").unwrap();
+        maven.version_fallback_url = None;
+        maven.download_fallback_url = Some(String::new());
+
+        assert!(config.merge_seed_defaults());
+
+        let seed = find_seed("maven").unwrap();
+        let maven = find(&config, "maven");
+        assert_eq!(maven.version_fallback_url.as_deref(), seed.version_fallback_url);
+        // 空串是显式关闭备源，不能被种子回填
+        assert_eq!(maven.download_fallback_url.as_deref(), Some(""));
     }
 }
