@@ -2,13 +2,12 @@
 // 标准 B 用 SdkSeed::gh()；hashicorp 系组合模式用 SdkSeed::gh_cdn()；
 // Tomcat 是专属路径 + HTML 目录索引的标准 A，用结构体字面量。
 
-use super::SdkSeed;
+use super::{DedicatedSdk, SdkSeed};
 use crate::config_helper::{ArchStyle, OsStyle};
-use crate::sdk::BuiltinSdk;
 
 pub const TOMCAT: SdkSeed = SdkSeed {
     name: "tomcat",
-    variant: Some(BuiltinSdk::Tomcat),
+    dedicated: Some(DedicatedSdk::Tomcat),
     // Apache 归档根索引（列 tomcat-9/10/11 分支目录）；版本列表经多请求逐分支解析
     version_url: "https://archive.apache.org/dist/tomcat/",
     version_fallback_url: Some("https://dlcdn.apache.org/tomcat/"),
@@ -77,7 +76,7 @@ pub const VAULT: SdkSeed = SdkSeed::gh_cdn(
 // Java 运行时、初始化和服务生命周期不在 sdkm 管理范围；bin/ 只有启动脚本，不入 PATH。
 pub const NACOS: SdkSeed = SdkSeed {
     name: "nacos",
-    variant: None,
+    dedicated: None,
     version_url: "https://api.github.com/repos/alibaba/nacos/releases",
     version_fallback_url: None,
     download_url: Some("https://github.com/alibaba/nacos/releases/download/{version}/nacos-server-{version}.tar.gz"),

@@ -10,7 +10,7 @@ use crate::manager::SdkManager;
 use anyhow::Result;
 use sdkm_util::consts::{CONFIG_FILE_NAME, SDKM_CACHE_DIR, SDKM_LINKS_DIR, SDKM_STORE_DIR, SDKM_TMP_DIR};
 use sdkm_util::path::get_sdkm_home;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use std::env;
 use std::fs;
 use std::str::FromStr;
@@ -25,12 +25,12 @@ impl SdkManager {
     /// 确认提示由 CLI 层负责（破坏性操作必须交互确认），core 不含交互逻辑。
     pub fn uninstall_self(&mut self) -> Result<()> {
         // 收集激活的 SDK（owned，避免借 self.config 与后续 &mut self 冲突）
-        let active_sdks: Vec<Sdk> = self
+        let active_sdks: Vec<SdkId> = self
             .config
             .sdks
             .iter()
             .filter(|c| c.current_version.is_some())
-            .filter_map(|c| Sdk::from_str(&c.name).ok())
+            .filter_map(|c| SdkId::from_str(&c.name).ok())
             .collect();
 
         self.sink

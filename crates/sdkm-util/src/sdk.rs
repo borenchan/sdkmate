@@ -1,75 +1,60 @@
-use serde::{Deserialize, Serialize};
+//! SDK 身份类型。
+//!
+//! 这里只存储“是哪个 SDK”，不携带内置/自定义分类状态。
+//! 分类按需向种子表查询：内置判定用 `builtin::is_builtin_sdk(name)`，
+//! 专属代码路径由 `builtin::SdkSeed::dedicated` 声明并经 [`SdkId::dedicated`] 派生。
+
+use crate::builtin::{DedicatedSdk, find_seed};
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
-#[derive(Debug, Clone)]
-pub enum Sdk {
-    Built(BuiltinSdk),
-    Custom(String),
-}
-/// builtin sdk（专属路径 SDK：Java 两步查询、Node v 前缀、Python 双源等）
-/// 引擎型内置 SDK（bun/pnpm 等）不在枚举中，以 Sdk::Custom 形态由 builtin::SDK_SEEDS 种子驱动
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum BuiltinSdk {
-    ///java programming language development environment
-    Java,
-    /// java programming language package manager
-    Maven,
-    /// node programming language
-    Node,
-    /// python programming language
-    Python,
-    /// go programming language
-    Go,
-    /// Flutter cross-platform UI toolkit
-    Flutter,
-    /// apache tomcat web 容器（Apache 归档目录多请求发现）
-    Tomcat,
-}
+/// SDK 唯一标识（config.toml 中的 `name`）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SdkId(String);
 
-impl FromStr for Sdk {
-    type Err = anyhow::Error;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match BuiltinSdk::from_str(s) {
-            Ok(b) => Sdk::Built(b),
-            Err(_) => Sdk::Custom(s.to_string()),
-        })
+impl SdkId {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// 该 SDK 是否需要手写专属代码路径；用户自定义 SDK 一律为 `None`。
+    pub fn dedicated(&self) -> Option<DedicatedSdk> {
+        find_seed(self.as_str()).and_then(|seed| seed.dedicated)
     }
 }
 
-impl Display for Sdk {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Sdk::Built(b) => b.fmt(f),
-            Sdk::Custom(o) => o.fmt(f),
-        }
-    }
-}
-impl FromStr for BuiltinSdk {
+impl FromStr for SdkId {
     type Err = anyhow::Error;
+
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "java" => Ok(BuiltinSdk::Java),
-            "maven" => Ok(BuiltinSdk::Maven),
-            "node" => Ok(BuiltinSdk::Node),
-            "python" => Ok(BuiltinSdk::Python),
-            "go" => Ok(BuiltinSdk::Go),
-            "flutter" => Ok(BuiltinSdk::Flutter),
-            "tomcat" => Ok(BuiltinSdk::Tomcat),
-            _ => Err(anyhow::anyhow!("not builtin sdk")),
-        }
+        Ok(Self::new(s))
     }
 }
-impl Display for BuiltinSdk {
+
+impl Display for SdkId {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            BuiltinSdk::Java => write!(f, "java"),
-            BuiltinSdk::Maven => write!(f, "maven"),
-            BuiltinSdk::Node => write!(f, "node"),
-            BuiltinSdk::Python => write!(f, "python"),
-            BuiltinSdk::Go => write!(f, "go"),
-            BuiltinSdk::Flutter => write!(f, "flutter"),
-            BuiltinSdk::Tomcat => write!(f, "tomcat"),
-        }
+        f.write_str(self.as_str())
+    }
+}
+
+impl AsRef<str> for SdkId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<&str> for SdkId {
+    fn from(name: &str) -> Self {
+        Self::new(name)
+    }
+}
+
+impl From<String> for SdkId {
+    fn from(name: String) -> Self {
+        Self::new(name)
     }
 }

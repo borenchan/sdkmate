@@ -2,15 +2,14 @@
 // 标准 B 用 SdkSeed::gh()；GH release 不含二进制资产的用 SdkSeed::gh_cdn()（组合模式）；
 // Maven 是 XML 版本元数据 + 模板直链，用结构体字面量。
 
-use super::SdkSeed;
+use super::{DedicatedSdk, SdkSeed};
 use crate::config_helper::{ArchStyle, OsStyle};
-use crate::sdk::BuiltinSdk;
 
 // ── 包管理 / 构建 ────────────────────────────────────────────────
 
 pub const MAVEN: SdkSeed = SdkSeed {
     name: "maven",
-    variant: Some(BuiltinSdk::Maven),
+    dedicated: Some(DedicatedSdk::Maven),
     // 版本发现：华为云 Maven Central 镜像的 maven-metadata.xml（国内快）；官方兜底
     version_url: "https://mirrors.huaweicloud.com/repository/maven/org/apache/maven/apache-maven/maven-metadata.xml",
     version_fallback_url: Some("https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/maven-metadata.xml"),

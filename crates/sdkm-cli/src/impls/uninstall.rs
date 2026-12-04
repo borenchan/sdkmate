@@ -5,7 +5,7 @@ use anyhow::bail;
 use clap::Parser;
 use sdkm_core::manager::SdkManager;
 use sdkm_core::uninstall::ResolvedUninstall;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 
 #[derive(Debug, Parser)]
 pub struct UninstallHandler {
@@ -40,7 +40,7 @@ impl CommandHandler for UninstallHandler {
 /// CLI handler 与 TUI 动作共用（TUI 恒走确认——破坏性操作二次确认语义与原 core yes=false 一致）
 pub fn uninstall_with_confirm(
     manager: &mut SdkManager,
-    sdk: &Sdk,
+    sdk: &SdkId,
     version_input: &str,
     yes: bool,
 ) -> anyhow::Result<()> {
@@ -55,7 +55,7 @@ pub fn uninstall_with_confirm(
 }
 
 /// 卸载确认文案（逐字迁自原 core：解析前缀 + 三分支动作说明 + Continue?）
-fn uninstall_confirm_prompt(sdk: &Sdk, version_input: &str, t: &ResolvedUninstall) -> String {
+fn uninstall_confirm_prompt(sdk: &SdkId, version_input: &str, t: &ResolvedUninstall) -> String {
     let resolved = if t.fuzzy_matched {
         format!("Resolved '{}' → '{}'. ", version_input, t.version)
     } else {

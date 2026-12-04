@@ -1,13 +1,12 @@
 // 语言 SDK / Runtime：版本发现与下载形态各异——专属路径 SDK 用结构体字面量，
 // deno 走标准 B（GitHub Releases 直链）。
 
-use super::SdkSeed;
+use super::{DedicatedSdk, SdkSeed};
 use crate::config_helper::{ArchStyle, OsStyle};
-use crate::sdk::BuiltinSdk;
 
 pub const JAVA: SdkSeed = SdkSeed {
     name: "java",
-    variant: Some(BuiltinSdk::Java),
+    dedicated: Some(DedicatedSdk::Java),
     version_url: "https://api.adoptium.net/v3/info/available_releases",
     version_fallback_url: None,
     // {feature_version} = 大版本号（21/17/11）；{os}/{arch} = Adoptium 映射
@@ -27,7 +26,7 @@ pub const JAVA: SdkSeed = SdkSeed {
 
 pub const NODE: SdkSeed = SdkSeed {
     name: "node",
-    variant: Some(BuiltinSdk::Node),
+    dedicated: Some(DedicatedSdk::Node),
     version_url: "https://nodejs.org/dist/index.json",
     // 国内镜像：华为云同步 nodejs.org/dist 全量结构（index.json + 同路径安装包），
     // 实测下载速度稳定高于官方源，故安装包以华为云为主源、官方兜底
@@ -48,7 +47,7 @@ pub const NODE: SdkSeed = SdkSeed {
 
 pub const PYTHON: SdkSeed = SdkSeed {
     name: "python",
-    variant: Some(BuiltinSdk::Python),
+    dedicated: Some(DedicatedSdk::Python),
     // 主源：uv 维护的元数据（raw.githubusercontent 无速率限制）；备源：GH Releases API
     // 2026-10 起文件从 crates/uv-python/ 迁至 crates/uv-python-managed/
     version_url: "https://raw.githubusercontent.com/astral-sh/uv/main/crates/uv-python-managed/download-metadata.json",
@@ -72,7 +71,7 @@ pub const PYTHON: SdkSeed = SdkSeed {
 
 pub const GO: SdkSeed = SdkSeed {
     name: "go",
-    variant: Some(BuiltinSdk::Go),
+    dedicated: Some(DedicatedSdk::Go),
     // 官方全版本 JSON（含 sha256/size/files）
     version_url: "https://go.dev/dl/?mode=json&include=all",
     version_fallback_url: None,
@@ -92,7 +91,7 @@ pub const GO: SdkSeed = SdkSeed {
 
 pub const FLUTTER: SdkSeed = SdkSeed {
     name: "flutter",
-    variant: Some(BuiltinSdk::Flutter),
+    dedicated: Some(DedicatedSdk::Flutter),
     // 国内镜像与官方结构一致；主源镜像优先，官方源兜底。
     // 版本号与 stable 过滤由 FlutterDiscovery 处理。
     version_url: if cfg!(target_os = "windows") {

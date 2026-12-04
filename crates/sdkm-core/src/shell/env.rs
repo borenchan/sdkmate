@@ -26,7 +26,7 @@ use crate::project_config::find_project_config;
 use crate::version::match_installed_version;
 use sdkm_util::config_helper::PLACEHOLDER_SDK_DIR;
 use sdkm_util::consts::{ENV_HOOK_BASE_PATH, ENV_HOOK_INJECTED_PATHS, PATH_LIST_SEPARATOR, SDKM_SESSION_ENV_PREFIX};
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use sdkm_util::shell::Shell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::env;
@@ -240,7 +240,7 @@ impl SdkManager {
     ///
     /// 未安装/未注册/fuzzy 失败 → None（诊断经 sink.error 走 stderr，跳过不阻断 shell）
     fn select_sdk_envs(&self, name: &str, version_input: &str) -> Option<SelectedSdk> {
-        let sdk = match Sdk::from_str(name) {
+        let sdk = match SdkId::from_str(name) {
             Ok(s) => s,
             Err(_) => {
                 self.sink.error(format!("project config: unknown sdk `{name}`, skipped"));

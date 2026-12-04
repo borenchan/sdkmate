@@ -10,7 +10,7 @@ use sdkm_core::env::{EnvAction, EnvOperation};
 use sdkm_core::manager::SdkManager;
 use sdkm_core::report::null_sink;
 use sdkm_util::consts::PROJECT_CONFIG_FILE_NAME;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -164,7 +164,7 @@ fn session_overrides_project_and_global() {
     setup_project(&env, &[("java", "21")]);
     set_session("25.0.0");
     let manager = make_manager(config);
-    let java = Sdk::from_str("java").unwrap();
+    let java = SdkId::from_str("java").unwrap();
 
     let ev = manager.effective_version(&java).unwrap();
     assert_eq!(ev.version, "25.0.0");
@@ -185,7 +185,7 @@ fn project_pin_fuzzy_resolves_with_path() {
     make_version_dir(&env, "java", "21.0.2+9");
     setup_project(&env, &[("java", "21")]);
     let manager = make_manager(config);
-    let java = Sdk::from_str("java").unwrap();
+    let java = SdkId::from_str("java").unwrap();
 
     let ev = manager.effective_version(&java).unwrap();
     assert_eq!(ev.version, "21.0.2+9");
@@ -209,7 +209,7 @@ fn global_when_no_pins() {
     let env = setup(&config);
     make_version_dir(&env, "java", "17.0.10");
     let manager = make_manager(config);
-    let java = Sdk::from_str("java").unwrap();
+    let java = SdkId::from_str("java").unwrap();
 
     let ev = manager.effective_version(&java).unwrap();
     assert_eq!(ev.version, "17.0.10");
@@ -231,7 +231,7 @@ fn stale_session_pin_suppresses_project() {
     setup_project(&env, &[("java", "21")]);
     set_session("99");
     let manager = make_manager(config);
-    let java = Sdk::from_str("java").unwrap();
+    let java = SdkId::from_str("java").unwrap();
 
     let ev = manager.effective_version(&java).unwrap();
     assert_eq!(ev.version, "17.0.10");
@@ -251,7 +251,7 @@ fn stale_project_pin_falls_back_to_global() {
     make_version_dir(&env, "java", "17.0.10");
     setup_project(&env, &[("java", "99")]);
     let manager = make_manager(config);
-    let java = Sdk::from_str("java").unwrap();
+    let java = SdkId::from_str("java").unwrap();
 
     let ev = manager.effective_version(&java).unwrap();
     assert_eq!(ev.version, "17.0.10");
@@ -270,7 +270,7 @@ fn none_when_nothing_effective() {
     let env = setup(&config);
     make_version_dir(&env, "java", "21.0.2+9");
     let manager = make_manager(config);
-    let java = Sdk::from_str("java").unwrap();
+    let java = SdkId::from_str("java").unwrap();
 
     assert!(manager.effective_version(&java).is_none());
 }
@@ -292,7 +292,7 @@ fn project_config_found_from_subdirectory() {
     fs::create_dir_all(&subdir).unwrap();
     env::set_current_dir(&subdir).unwrap();
     let manager = make_manager(config);
-    let java = Sdk::from_str("java").unwrap();
+    let java = SdkId::from_str("java").unwrap();
 
     let ev = manager.effective_version(&java).unwrap();
     assert_eq!(ev.version, "21.0.2+9");

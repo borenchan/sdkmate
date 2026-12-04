@@ -13,7 +13,7 @@ use crate::project_config::find_project_config;
 use crate::version::match_installed_version;
 use anyhow::{Context, Result, bail};
 use sdkm_util::path::get_installed_sdks_dir;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ pub struct ResolvedUninstall {
 impl SdkManager {
     /// 卸载目标预检（只读）：解析目标版本 + active/其他版本状态，供调用端组装确认文案；
     /// 模糊与破坏性确认在调用端做（core 零 stdin）。执行段自行重算这些状态，不信任本结果
-    pub fn resolve_uninstall_target(&self, sdk: &Sdk, version_input: &str) -> Result<ResolvedUninstall> {
+    pub fn resolve_uninstall_target(&self, sdk: &SdkId, version_input: &str) -> Result<ResolvedUninstall> {
         let versions = self.list_local_sdk_versions(sdk)?;
         if versions.is_empty() {
             bail!("No installed versions for `{}`. Nothing to uninstall.", sdk);
@@ -76,7 +76,7 @@ impl SdkManager {
     /// - 当前激活版本且仅此一版：清理 symlink/PATH/env/current 后再删
     ///
     /// 破坏性确认归调用端（resolve_uninstall_target + 调用端确认后传入精确版本）
-    pub fn uninstall_sdk(&mut self, sdk: &Sdk, version_input: &str) -> Result<()> {
+    pub fn uninstall_sdk(&mut self, sdk: &SdkId, version_input: &str) -> Result<()> {
         let versions = self.list_local_sdk_versions(sdk)?;
         if versions.is_empty() {
             bail!("No installed versions for `{}`. Nothing to uninstall.", sdk);
@@ -158,7 +158,7 @@ impl SdkManager {
     ///
     /// 尽力而为：symlink/PATH/env 清理失败仅 warning 不中断后续步骤；
     /// 仅 config（current_version=None）写入失败时回滚并 bail（避免残留指向已删版本的幽灵 current）。
-    pub(crate) fn cleanup_sdk_environment(&mut self, sdk: &Sdk) -> Result<()> {
+    pub(crate) fn cleanup_sdk_environment(&mut self, sdk: &SdkId) -> Result<()> {
         self.sink
             .info(format!("cleaning up `{sdk}` environment (symlink/PATH/env/current_version)..."));
         let symlink_root = self.config.resolved_symlink_dir()?;
@@ -260,7 +260,7 @@ impl SdkManager {
     }
 
     /// 删完版本后若 store/<sdk> 为空目录则清理（尽力而为，失败仅 warning）
-    fn cleanup_empty_sdk_store_dir(&self, sdk: &Sdk) -> Result<()> {
+    fn cleanup_empty_sdk_store_dir(&self, sdk: &SdkId) -> Result<()> {
         let sdk_store = get_installed_sdks_dir()?.join(sdk.to_string());
         if sdk_store.exists() {
             // 判空忽略隐藏条目（macOS .DS_Store 等）：只剩隐藏内容时，
@@ -281,7 +281,7 @@ impl SdkManager {
     /// 检测当前目录向上的 `.sdkm.toml` 是否引用该 SDK+版本（只读，只提示不阻断）
     ///
     /// 返回引用了该版本的配置文件路径列表。
-    fn check_project_references(sdk: &Sdk, version: &str) -> Vec<PathBuf> {
+    fn check_project_references(sdk: &SdkId, version: &str) -> Vec<PathBuf> {
         let Some((path, project_cfg)) = find_project_config().ok().flatten() else {
             return Vec::new();
         };

@@ -18,7 +18,7 @@ use sdkm_core::manager::SdkManager;
 use sdkm_core::size_cache::SizeCache;
 use sdkm_util::consts::{DIVIDER, STATUS_ACTIVE};
 use sdkm_util::path::format_bytes;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use std::io::{self, IsTerminal, Write};
 use std::iter::once;
 use unicode_width::UnicodeWidthStr;
@@ -115,7 +115,7 @@ impl CommandHandler for ListHandler {
 }
 
 impl ListHandler {
-    fn execute_action(&self, action: SelectorAction, sdk: &Sdk) -> Result<()> {
+    fn execute_action(&self, action: SelectorAction, sdk: &SdkId) -> Result<()> {
         match action {
             SelectorAction::Quit => Ok(()),
             SelectorAction::Install { version } => {

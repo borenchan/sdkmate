@@ -18,7 +18,7 @@ use sdkm_util::path::{
     get_sdkm_home,
 };
 use sdkm_util::region::is_china_mainland_timezone;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use sdkm_util::shell::{Shell, detect_shell};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -523,21 +523,21 @@ impl SdkmConfig {
         Ok(())
     }
 
-    pub fn find_sdk(&self, sdk: &Sdk) -> Option<&SdkConfig> {
-        self.sdks.iter().find(|s| s.name == sdk.to_string())
+    pub fn find_sdk(&self, sdk: &SdkId) -> Option<&SdkConfig> {
+        self.sdks.iter().find(|s| s.name == sdk.as_str())
     }
-    pub fn find_sdk_mut(&mut self, sdk: &Sdk) -> Option<&mut SdkConfig> {
-        self.sdks.iter_mut().find(|s| s.name == sdk.to_string())
+    pub fn find_sdk_mut(&mut self, sdk: &SdkId) -> Option<&mut SdkConfig> {
+        self.sdks.iter_mut().find(|s| s.name == sdk.as_str())
     }
-    pub fn find_sdk_ok(&self, sdk: &Sdk) -> Result<&SdkConfig> {
+    pub fn find_sdk_ok(&self, sdk: &SdkId) -> Result<&SdkConfig> {
         self.find_sdk(sdk)
             .ok_or_else(|| anyhow::anyhow!("Unregistered SDK:`{}` please check config!", sdk))
     }
-    pub fn find_sdk_mut_ok(&mut self, sdk: &Sdk) -> Result<&mut SdkConfig> {
+    pub fn find_sdk_mut_ok(&mut self, sdk: &SdkId) -> Result<&mut SdkConfig> {
         self.find_sdk_mut(sdk)
             .ok_or_else(|| anyhow::anyhow!("Unregistered SDK:`{}` please check config!", sdk))
     }
-    pub fn exist_sdk(&self, sdk: &Sdk) -> bool {
+    pub fn exist_sdk(&self, sdk: &SdkId) -> bool {
         self.find_sdk(sdk).is_some()
     }
 

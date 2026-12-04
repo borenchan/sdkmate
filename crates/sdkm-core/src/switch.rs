@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use sdkm_util::builtin::primary_executables_for;
 use sdkm_util::config_helper::PLACEHOLDER_SDK_DIR;
 use sdkm_util::consts::BugReportError;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -72,7 +72,7 @@ macro_rules! try_step {
 impl SdkManager {
     /// 解析本地已装版本（模糊输入 → 精确版本）。只读，供调用端展示解析结果并获取确认
     /// （模糊确认在调用端做，core 零 stdin）；执行段自行重新校验，不信任本结果。
-    pub fn resolve_installed_version(&self, sdk: &Sdk, version_input: &str) -> Result<ResolvedLocalVersion> {
+    pub fn resolve_installed_version(&self, sdk: &SdkId, version_input: &str) -> Result<ResolvedLocalVersion> {
         let versions = self.list_local_sdk_versions(sdk)?;
         if versions.is_empty() {
             bail!(
@@ -90,7 +90,7 @@ impl SdkManager {
         })
     }
 
-    pub fn switch_sdk_to_version(&mut self, sdk: &Sdk, sdk_version: &str) -> Result<()> {
+    pub fn switch_sdk_to_version(&mut self, sdk: &SdkId, sdk_version: &str) -> Result<()> {
         // ── Phase 0: 前置检查(只读操作,无副作用) ──
         let versions = self.list_local_sdk_versions(sdk)?;
         let sdk_conf = self.config.find_sdk_ok(sdk)?;
@@ -252,7 +252,7 @@ impl SdkManager {
     }
 
     /// 检测 PATH 中非 sdkm 来源的同名 SDK 路径
-    fn detect_path_conflicts(&self, sdk: &Sdk, path: &str) -> Result<Vec<String>> {
+    fn detect_path_conflicts(&self, sdk: &SdkId, path: &str) -> Result<Vec<String>> {
         let symlink_root = self.config.resolved_symlink_dir()?;
         let entries = split_path_entries(path);
         let executables = primary_executables_for(&sdk.to_string());
@@ -290,7 +290,7 @@ impl SdkManager {
 
     /// 处理 PATH 冲突：仅警告，不移除任何 PATH 条目
     /// sdkm 路径前置添加（最高优先级），冲突路径自然被覆盖
-    fn handle_path_conflicts(&self, sdk: &Sdk, conflicts: &[String]) -> Result<()> {
+    fn handle_path_conflicts(&self, sdk: &SdkId, conflicts: &[String]) -> Result<()> {
         for conflict in conflicts {
             self.sink
                 .warning(format!("Found existing SDK[{sdk}] path at '{conflict}' in PATH."));

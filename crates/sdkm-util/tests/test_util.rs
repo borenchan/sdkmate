@@ -1,5 +1,5 @@
 use sdkm_util::path;
-use sdkm_util::sdk::{BuiltinSdk, Sdk};
+use sdkm_util::sdk::SdkId;
 
 #[test]
 fn test_get_exe_path() {
@@ -9,7 +9,7 @@ fn test_get_exe_path() {
 
 #[test]
 fn test_sdk_fmt() {
-    println!("{}", Sdk::Built(BuiltinSdk::Java));
-    println!("{}", Sdk::Built(BuiltinSdk::Java).to_string());
-    println!("{}", Sdk::Custom("Node".to_string()).to_string());
+    println!("{}", SdkId::new("java"));
+    println!("{}", SdkId::new("java").to_string());
+    println!("{}", SdkId::new("Node").to_string());
 }

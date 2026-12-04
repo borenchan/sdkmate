@@ -5,7 +5,7 @@ use crate::terminal_sink::manager;
 use anyhow::bail;
 use clap::Parser;
 use sdkm_core::manager::SdkManager;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 
 #[derive(Debug, Parser)]
 pub struct InstallHandler {
@@ -41,7 +41,7 @@ impl CommandHandler for InstallHandler {
 /// CLI handler 与 TUI 动作共用（TUI 选的是精确版本，fuzzy=false 不会触发确认）
 pub fn install_with_confirm(
     manager: &mut SdkManager,
-    sdk: &Sdk,
+    sdk: &SdkId,
     version_input: &str,
     auto_switch: bool,
 ) -> anyhow::Result<()> {

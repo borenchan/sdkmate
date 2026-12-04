@@ -10,7 +10,7 @@ use sdkm_core::list::{InstallStatus, RegisteredSdkItem, RemoteVersionItem, SdkVe
 use sdkm_core::size_cache::SizeCache;
 use sdkm_util::consts::{DIVIDER, DIVIDER_DOT, SDK_SELECTOR_TIPS, STATUS_ACTIVE, STATUS_INSTALLED, TUI_TIPS};
 use sdkm_util::path::{format_bytes, get_installed_sdks_dir};
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use sdkm_util::try_bug;
 use std::io::{self, Write};
 use std::iter::once;
@@ -33,9 +33,9 @@ pub enum SdkSelectorAction {
     /// 用户退出(q/Esc/Ctrl+C)
     Quit,
     /// 本地版本 TUI(已安装 SDK 按 Enter)
-    BrowseLocal { sdk: Sdk },
+    BrowseLocal { sdk: SdkId },
     /// 远程版本 TUI(r 键,或未安装 SDK 按 Enter)
-    BrowseRemote { sdk: Sdk },
+    BrowseRemote { sdk: SdkId },
 }
 
 // ─── Layout constants ──────────────────────────────────────────────

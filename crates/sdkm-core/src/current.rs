@@ -10,7 +10,7 @@ use crate::shell::env::session_env_value;
 use crate::version::match_installed_version;
 use anyhow::Result;
 use sdkm_util::path::get_installed_sdks_dir;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -45,14 +45,14 @@ pub struct EffectiveVersion {
 /// 全部已装 SDK 的生效版本清单（供 UI 层渲染，core 不做任何展示）
 pub struct EffectiveVersions {
     /// 已注册 SDK 的 (sdk, 生效版本) 列表（store 目录序）
-    pub entries: Vec<(Sdk, Option<EffectiveVersion>)>,
+    pub entries: Vec<(SdkId, Option<EffectiveVersion>)>,
     /// 未注册的 store 目录 (目录名, 校验错误)，UI 层自行提示
     pub skipped: Vec<(String, String)>,
 }
 
 impl SdkManager {
     /// 解析单个 SDK 的三层生效版本（供 `sdkm current` 单 SDK 查询）
-    pub fn effective_version(&self, sdk: &Sdk) -> Option<EffectiveVersion> {
+    pub fn effective_version(&self, sdk: &SdkId) -> Option<EffectiveVersion> {
         // Err（cwd 不可得）当无项目层，与 env.rs 的 find_project_config().ok().flatten() 一致
         let project = find_project_config().ok().flatten();
         self.effective_version_with(sdk, project.as_ref())
@@ -61,7 +61,7 @@ impl SdkManager {
     /// 同上，复用调用方已取的项目配置（全 SDK 表格只向上找一次目录链）
     pub(crate) fn effective_version_with(
         &self,
-        sdk: &Sdk,
+        sdk: &SdkId,
         project: Option<&(PathBuf, ProjectConfig)>,
     ) -> Option<EffectiveVersion> {
         let name = sdk.to_string();
@@ -92,7 +92,7 @@ impl SdkManager {
     }
 
     /// 模糊解析本地已装版本（与 switch/use 同源匹配）；未装/无匹配 → None
-    fn resolve_installed(&self, sdk: &Sdk, input: &str) -> Option<String> {
+    fn resolve_installed(&self, sdk: &SdkId, input: &str) -> Option<String> {
         let versions = self.list_local_sdk_versions(sdk).ok()?;
         if versions.is_empty() {
             return None;
@@ -104,7 +104,7 @@ impl SdkManager {
     }
 
     /// 全局层：`current_version` 原样返回（不重校验安装，与现状一致）
-    fn global_version(&self, sdk: &Sdk) -> Option<EffectiveVersion> {
+    fn global_version(&self, sdk: &SdkId) -> Option<EffectiveVersion> {
         self.config
             .find_sdk(sdk)?
             .current_version

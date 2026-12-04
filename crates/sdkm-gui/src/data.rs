@@ -865,9 +865,9 @@ if ($f.ShowDialog() -eq 'OK') {{ $f.SelectedPath }} else {{ '' }}"#
 }
 
 /// 构造 sdk（内置/自定义按名称自动判定）
-fn parse_sdk(name: &str) -> anyhow::Result<sdkm_util::sdk::Sdk> {
+fn parse_sdk(name: &str) -> anyhow::Result<sdkm_util::sdk::SdkId> {
     use std::str::FromStr as _;
-    sdkm_util::sdk::Sdk::from_str(name)
+    sdkm_util::sdk::SdkId::from_str(name)
 }
 
 /// SDK 行收集（全部注册 SDK + 本地版本列表 + 内置判定）——概览页/管理页共用数据源
