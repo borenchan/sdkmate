@@ -43,6 +43,8 @@ pub enum DedicatedSdk {
     Java,
     /// Apache Maven（XML 版本元数据 + 模板直链）
     Maven,
+    /// Gradle（官方 JSON 含预发布，需稳定版过滤）
+    Gradle,
     /// Node.js（v 前缀 + 平台命名差异）
     Node,
     /// Python（uv metadata + python-build-standalone）
@@ -60,6 +62,7 @@ impl DedicatedSdk {
         match self {
             Self::Java => "java",
             Self::Maven => "maven",
+            Self::Gradle => "gradle",
             Self::Node => "node",
             Self::Python => "python",
             Self::Go => "go",

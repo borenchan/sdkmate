@@ -33,6 +33,25 @@ pub const MAVEN: SdkSeed = SdkSeed {
     add_to_path: true,
 };
 
+// Gradle 官方版本 JSON 含 RC/milestone/snapshot，由 GradleDiscovery 过滤稳定版。
+// 安装包仅用 zip；华为云主源、官方 CDN 兜底。
+pub const GRADLE: SdkSeed = SdkSeed {
+    name: "gradle",
+    dedicated: Some(DedicatedSdk::Gradle),
+    version_url: "https://services.gradle.org/versions/all",
+    version_fallback_url: None,
+    download_url: Some("https://mirrors.huaweicloud.com/gradle/gradle-{version}-bin.zip"),
+    download_fallback_url: Some("https://services.gradle.org/distributions/gradle-{version}-bin.zip"),
+    bin_dir: Some("bin"),
+    os_style: OsStyle::Default,
+    arch_style: ArchStyle::Default,
+    primary_executables: &["gradle"],
+    asset_prefix: None,
+    extra_vars: &[],
+    extra_paths: &[],
+    add_to_path: true,
+};
+
 // zip 顶层目录提升后 bin/ 保留
 pub const CMAKE: SdkSeed =
     SdkSeed::gh("cmake", "https://api.github.com/repos/Kitware/CMake/releases", &["cmake"]).bin("bin");
@@ -92,6 +111,7 @@ pub const HELMFILE: SdkSeed = SdkSeed::gh(
 /// 开发工具链分类的全部种子（新增工具链在这里追加）
 pub static SEEDS: &[&SdkSeed] = &[
     &MAVEN,
+    &GRADLE,
     &CMAKE,
     &UV,
     &BUN,
