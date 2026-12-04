@@ -2,7 +2,7 @@
 
 > 读者：普通用户；贡献者可参考文末的内置名单。
 
-sdkm 内置 47 个 SDK（Java、Node.js、Python、Maven、Go、Flutter、Tomcat 等运行时，加 bun/deno/uv/claude-code/codex/opencode/pi/gh/helm/terraform/fzf/ripgrep/k9s 等引擎型工具，完整名单见[内置 SDK 名单](#内置-sdk-名单按类别)）。除此之外，任何工具都能注册为自定义 SDK，纳入 `sdkm` 统一管理——安装、切换、环境变量、卸载与内置 SDK 完全一致。
+sdkm 内置 48 个 SDK（Java、Node.js、Python、Maven、Gradle、Go、Flutter、Tomcat 等运行时，加 bun/deno/uv/claude-code/codex/opencode/pi/gh/helm/terraform/fzf/ripgrep/k9s 等引擎型工具，完整名单见[内置 SDK 名单](#内置-sdk-名单按类别)）。除此之外，任何工具都能注册为自定义 SDK，纳入 `sdkm` 统一管理——安装、切换、环境变量、卸载与内置 SDK 完全一致。
 
 本文档讲解：如何判断你的 SDK 属于哪种接入形态、每个字段怎么配、哪些形态支持远程安装、哪些仅支持本地导入，以及 CLI 与 GUI 两条操作路径。配置项完整含义见 [configuration.md](./configuration.md)；"什么工具适合接入 sdkm、怎么成为内置 SDK"见 [SDK 接入说明](./sdk-onboarding.md)。
 
@@ -239,13 +239,13 @@ CLI 能做的，GUI 设置页同样能做（两者读写同一份 `config.toml`�
 sdkm config remove-sdk <NAME>
 ```
 
-内置 SDK 不可移除（共 47 个，完整名单见下一节）。
+内置 SDK 不可移除（共 48 个，完整名单见下一节）。
 
 移除只删除 `config.toml` 中的条目，不会删除 `store/` 下已下载的文件。
 
 ## 内置 SDK 名单（按类别）
 
-sdkm 内置 47 个 SDK，按用途分四类。想让某个工具从"自定义"升级为"所有人开箱可用"的内置 SDK，见 [SDK 接入说明](./sdk-onboarding.md)。
+sdkm 内置 48 个 SDK，按用途分四类。想让某个工具从"自定义"升级为"所有人开箱可用"的内置 SDK，见 [SDK 接入说明](./sdk-onboarding.md)。
 
 ### 语言 SDK / Runtime
 
@@ -263,6 +263,7 @@ sdkm 内置 47 个 SDK，按用途分四类。想让某个工具从"自定义"�
 | SDK | 主命令 | 备注 |
 |:---|:---|:---|
 | `maven` | `mvn` | 无版本发现源，只能精确版本安装（不支持模糊匹配 / `list -r`） |
+| `gradle` | `gradle` | 官方版本 JSON（过滤预发布）；华为云镜像主源 + 官方兜底 |
 | `cmake` | `cmake` | 二进制在 `bin/` 子目录 |
 | `helm` | `helm` | 组合模式：GH 版本列表 + 官方 CDN 模板下载 |
 | `terraform` | `terraform` | 组合模式（同上） |
@@ -328,6 +329,7 @@ sdkm 内置 47 个 SDK，按用途分四类。想让某个工具从"自定义"�
 | Node.js | nodejs.org/dist/index.json（华为云 `nodejs/index.json` 备源） | `mirrors.huaweicloud.com/nodejs/{version}/...`（官方 dist 兜底，`{os}`=`win/darwin/linux`） |
 | Python | astral-sh uv download-metadata（备源 GitHub API） | python-build-standalone releases（`{release_tag}`/`{platform}`） |
 | Maven | Maven Central `maven-metadata.xml`（华为云镜像主源+官方兜底，仅稳定版） | Maven Central 制品（华为云镜像主源+官方兜底，`{version}`/`{ext}`） |
+| Gradle | `services.gradle.org/versions/all`（官方 JSON，过滤预发布） | 华为云 Gradle 镜像主源，官方 dist 兜底（`{version}`） |
 | Tomcat | `archive.apache.org/dist/tomcat/`（HTML 目录索引，多请求） | 华为云 Apache 镜像模板（全历史，dlcdn 备源；404 不重试直接切），可换镜像 |
 | Go | go.dev/dl/?mode=json | `go.dev/dl/go{version}.{os}-{arch}.{ext}`（备源 golang.google.cn） |
 | 其余 30+ 引擎型 | GitHub Releases API（标准 B） | 资产直链（helm/terraform 为组合模式：GH 版本列表 + 官方 CDN 模板下载） |

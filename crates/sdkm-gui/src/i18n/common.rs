@@ -141,6 +141,13 @@ pub fn sdk_desc(name: &str, lang: crate::prefs::GuiLang) -> &'static str {
                 "Build Tool"
             }
         }
+        "gradle" => {
+            if zh {
+                "构建工具"
+            } else {
+                "Build Tool"
+            }
+        }
         "node" => {
             if zh {
                 "JavaScript 运行时"
