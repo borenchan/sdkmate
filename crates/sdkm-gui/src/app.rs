@@ -1727,22 +1727,6 @@ impl gpui_kit::Render for GuiApp {
             .on_action(cx.listener(|app, _: &SetDefaultDiagnostics, _, cx| {
                 app.set_default_page("diagnostics", cx);
             }))
-            .on_action(cx.listener(|app, _: &sdk::SubmitInstallDialog, _, cx| {
-                // 安装弹窗确认：读输入框版本 → 派发解析（选中 SDK）
-                let version = app.sdk_page.install_input.read(cx).value().trim().to_string();
-                if version.is_empty() {
-                    return;
-                }
-                let Some(name) = app
-                    .sdk_page
-                    .selected
-                    .and_then(|i| app.sdk_rows.as_ref().and_then(|r| r.get(i)))
-                    .map(|it| it.name.clone())
-                else {
-                    return;
-                };
-                app.dispatch(crate::data::TaskId::SdkInstallResolve { name, version }, cx);
-            }))
             .when(!self.needs_init, |el| el.child(self.render_sidebar(cx)))
             .child(
                 v_flex()

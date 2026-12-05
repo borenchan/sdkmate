@@ -50,7 +50,27 @@ pub struct EffectiveVersions {
     pub skipped: Vec<(String, String)>,
 }
 
+/// SDK 的稳定路径视图：软链接目录 + 指定版本的真实安装目录
+#[derive(Debug, Clone)]
+pub struct SdkPaths {
+    /// `<symlink_dir>/<sdk>`，供 PATH / IDE 等外部工具使用的稳定入口
+    pub link_dir: PathBuf,
+    /// `<store>/<sdk>/<version>`；未提供版本时为 None
+    pub version_dir: Option<PathBuf>,
+}
+
 impl SdkManager {
+    /// 解析 SDK 的双路径。`version` 传 None 时只返回软链接目录。
+    pub fn sdk_paths(&self, sdk: &SdkId, version: Option<&str>) -> Result<SdkPaths> {
+        let name = sdk.to_string();
+        let link_dir = PathBuf::from(self.config.resolved_symlink_dir()?).join(&name);
+        let version_dir = match version {
+            Some(version) => Some(get_installed_sdks_dir()?.join(&name).join(version)),
+            None => None,
+        };
+        Ok(SdkPaths { link_dir, version_dir })
+    }
+
     /// 解析单个 SDK 的三层生效版本（供 `sdkm current` 单 SDK 查询）
     pub fn effective_version(&self, sdk: &SdkId) -> Option<EffectiveVersion> {
         // Err（cwd 不可得）当无项目层，与 env.rs 的 find_project_config().ok().flatten() 一致

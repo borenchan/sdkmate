@@ -228,6 +228,10 @@ pub struct SdkListItem {
     pub name: String,
     pub installed: bool,
     pub current: Option<String>,
+    /// `<symlink_dir>/<sdk>`：外部工具应使用的稳定入口
+    pub link_dir: String,
+    /// `<store>/<sdk>/<current>`：当前版本真实目录
+    pub version_dir: Option<String>,
     pub has_version_url: bool,
     /// 是否具备远程安装能力（core 统一口径：下载模板或版本发现源至少有一个）
     pub can_install: bool,
@@ -881,10 +885,13 @@ fn collect_sdk_rows(manager: &SdkManager) -> anyhow::Result<Vec<SdkListItem>> {
         };
         // 内置判定走种子表（含 bun/pnpm 等引擎型内置），不在种子里的才是自定义
         let is_builtin = sdkm_util::builtin::find_seed(&it.name).is_some();
+        let paths = manager.sdk_paths(&it.sdk, it.current.as_deref())?;
         rows.push(SdkListItem {
             name: it.name,
             installed: it.installed,
             current: it.current,
+            link_dir: paths.link_dir.to_string_lossy().into_owned(),
+            version_dir: paths.version_dir.map(|p| p.to_string_lossy().into_owned()),
             has_version_url: it.has_version_url,
             can_install: it.can_install,
             is_builtin,
