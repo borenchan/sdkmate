@@ -8,6 +8,7 @@ use crate::platform::open_path;
 use crate::sink::{GuiEvent, GuiSink};
 use sdkm_core::manager::SdkManager;
 use sdkm_core::self_update::SelfUpdateOutcome;
+use sdkm_core::version::ResolvedVersion;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -35,8 +36,8 @@ pub enum TaskId {
     SdkUninstall { name: String, version: String },
     /// SDK 管理页：安装版本（先解析）
     SdkInstallResolve { name: String, version: String },
-    /// SDK 管理页：执行安装（版本已确认，内部再精确解析后安装）
-    SdkInstallExec { name: String, version: String },
+    /// SDK 管理页：执行安装（已带完整解析元数据，不再二次解析）
+    SdkInstallExec { name: String, resolved: ResolvedVersion },
     /// SDK 管理页：导入本地版本目录（移动进 store 托管）
     SdkImportLocal {
         name: String,
@@ -133,11 +134,7 @@ pub enum TaskOutcome {
     /// 远程版本列表
     RemoteList { result: Result<Vec<RemoteItem>, String> },
     /// 安装解析结果（fuzzy=true 需 UI 确认后再执行安装）
-    ResolvedForInstall {
-        name: String,
-        full_version: String,
-        fuzzy: bool,
-    },
+    ResolvedForInstall { name: String, resolved: ResolvedVersion },
     /// 操作类任务完成且成功（失败走 Failed；错误文案由 Core Error 事件展示）
     Done,
     /// 操作类任务失败（错误已由 Core Error 事件提示；UI 只做解除忙碌 + 刷新）
@@ -244,6 +241,8 @@ pub struct SdkListItem {
 #[derive(Debug, Clone)]
 pub struct RemoteItem {
     pub full_version: String,
+    /// 列表阶段已解析的完整安装元数据
+    pub resolved: ResolvedVersion,
     pub installed: bool,
     pub active: bool,
 }
@@ -433,6 +432,7 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
                             ),
                             active: matches!(it.install_status, sdkm_core::list::InstallStatus::Active),
                             full_version: it.full_version,
+                            resolved: it.resolved,
                         })
                         .collect()
                 })
@@ -730,16 +730,11 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
         TaskId::SdkInstallResolve { name, version } => {
             let sdk = parse_sdk(&name)?;
             let resolved = manager.resolve_install_version_async(&sdk, &version).await?;
-            Ok(TaskOutcome::ResolvedForInstall {
-                name,
-                full_version: resolved.full_version,
-                fuzzy: resolved.fuzzy_matched,
-            })
+            Ok(TaskOutcome::ResolvedForInstall { name, resolved })
         }
-        TaskId::SdkInstallExec { name, version } => {
+        TaskId::SdkInstallExec { name, resolved } => {
             let sdk = parse_sdk(&name)?;
-            // 确认后的版本重新精确解析再安装（CLI 语义：默认切换全局版本）
-            let resolved = manager.resolve_install_version_async(&sdk, &version).await?;
+            // 元数据来自列表或一次解析结果，直接安装（CLI 语义：默认切换全局版本）
             manager.install_sdk_async(&sdk, &resolved, true).await?;
             Ok(TaskOutcome::Done)
         }

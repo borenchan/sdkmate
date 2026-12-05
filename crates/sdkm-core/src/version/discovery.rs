@@ -25,7 +25,8 @@ use super::truncate;
 
 // ─── 数据结构 ────────────────────────────────────────────────────
 
-/// 解析后的版本结果
+/// 解析后的版本结果（携带安装所需元数据，可在 GUI 列表中透传后直接安装）
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedVersion {
     pub full_version: String,
     pub feature_version: Option<String>,
@@ -100,6 +101,7 @@ pub fn get_version_discovery(sdk: &SdkId, _version_url: &str) -> Box<dyn Version
         Some(DedicatedSdk::Node) => Box::new(NodeDiscovery),
         Some(DedicatedSdk::Python) => Box::new(PythonDiscovery),
         Some(DedicatedSdk::Maven) => Box::new(MavenDiscovery),
+        Some(DedicatedSdk::Gradle) => Box::new(GradleDiscovery),
         Some(DedicatedSdk::Go) => Box::new(GoDiscovery),
         Some(DedicatedSdk::Flutter) => Box::new(FlutterDiscovery),
         _ => {
@@ -130,9 +132,35 @@ pub async fn resolve_sdk_version(
     network: &NetworkConfig,
     sink: &dyn EventSink,
 ) -> Result<ResolvedVersion> {
-    let body = fetch_version_data(client, source, cache_key, sdk_label, headers, cache_ttl_secs, network, sink).await?;
-    let entries = discovery.parse_version_data(&body)?;
+    let entries = fetch_version_entries(
+        client,
+        discovery,
+        source,
+        cache_key,
+        sdk_label,
+        headers,
+        cache_ttl_secs,
+        network,
+        sink,
+    )
+    .await?;
     fuzzy_match_version(&entries, version_input)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_version_entries(
+    client: &Client,
+    discovery: &dyn VersionDiscovery,
+    source: &VersionSource,
+    cache_key: &str,
+    sdk_label: &str,
+    headers: Option<HashMap<String, String>>,
+    cache_ttl_secs: u64,
+    network: &NetworkConfig,
+    sink: &dyn EventSink,
+) -> Result<Vec<VersionEntry>> {
+    let body = fetch_version_data(client, source, cache_key, sdk_label, headers, cache_ttl_secs, network, sink).await?;
+    discovery.parse_version_data(&body)
 }
 
 // ─── Java 多供应商版本发现 ──────────────────────────────────────
@@ -911,12 +939,7 @@ pub async fn resolve_tomcat_version(
     version_fallback: Option<&str>,
     version_input: &str,
 ) -> Result<ResolvedVersion> {
-    let entries = fetch_tomcat_entries(client, network, ttl, sink, version_root, version_fallback).await?;
-    if entries.is_empty() {
-        bail!(
-            "[Tomcat version lookup] no tomcat versions found at {version_root} — the mirror must expose an Apache-style HTML directory listing"
-        );
-    }
+    let entries = fetch_tomcat_entries_checked(client, network, ttl, sink, version_root, version_fallback).await?;
     let versions: Vec<String> = entries.iter().map(|e| e.full_version.clone()).collect();
     let matched = fuzzy_match_version_core(&versions, version_input)?;
     let entry = entries
@@ -930,6 +953,23 @@ pub async fn resolve_tomcat_version(
         download_url: None,
         fuzzy_matched: matched.fuzzy_matched,
     })
+}
+
+async fn fetch_tomcat_entries_checked(
+    client: &Client,
+    network: &NetworkConfig,
+    ttl: u64,
+    sink: &dyn EventSink,
+    version_root: &str,
+    version_fallback: Option<&str>,
+) -> Result<Vec<VersionEntry>> {
+    let entries = fetch_tomcat_entries(client, network, ttl, sink, version_root, version_fallback).await?;
+    if entries.is_empty() {
+        bail!(
+            "[Tomcat version lookup] no tomcat versions found at {version_root} — the mirror must expose an Apache-style HTML directory listing"
+        );
+    }
+    Ok(entries)
 }
 
 // ─── Node 版本发现 ──────────────────────────────────────────────
@@ -1208,6 +1248,61 @@ impl VersionDiscovery for MavenDiscovery {
         entries.sort_by(|a, b| compare_versions_desc(&a.full_version, &b.full_version));
         Ok(entries)
     }
+}
+
+// ─── Gradle 版本发现 ────────────────────────────────────────────
+
+struct GradleDiscovery;
+
+impl VersionDiscovery for GradleDiscovery {
+    fn parse_version_data(&self, body: &str) -> Result<Vec<VersionEntry>> {
+        let Ok(releases) = serde_json::from_str::<Vec<GradleRelease>>(body) else {
+            // 兼容用户把 gradle.version_url 指向自有扁平数组/版本对象源。
+            return ConfigBasedDiscovery {
+                asset_prefix: "gradle".to_string(),
+            }
+            .parse_version_data(body);
+        };
+
+        let mut seen = HashSet::new();
+        let mut entries: Vec<VersionEntry> = releases
+            .into_iter()
+            .filter(|release| !release.snapshot && !release.broken && !release.nightly)
+            .filter(|release| is_stable_gradle_version(&release.version))
+            .filter(|release| seen.insert(release.version.clone()))
+            .map(|release| VersionEntry {
+                feature_version: release.version.split('.').next().map(str::to_string),
+                full_version: release.version,
+                release_tag: None,
+                download_url: None,
+            })
+            .collect();
+
+        if entries.is_empty() {
+            bail!("[Gradle version lookup] no stable Gradle versions found in version data");
+        }
+        entries.sort_by(|a, b| compare_versions_desc(&a.full_version, &b.full_version));
+        Ok(entries)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GradleRelease {
+    version: String,
+    #[serde(default)]
+    snapshot: bool,
+    #[serde(default)]
+    broken: bool,
+    #[serde(default)]
+    nightly: bool,
+}
+
+/// Gradle 稳定版只由数字和点组成；RC/milestone/ nightly 都带连字符或时间戳。
+fn is_stable_gradle_version(version: &str) -> bool {
+    version.split('.').count() >= 2
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 // ─── Go 版本发现 ────────────────────────────────────────────────
@@ -1536,6 +1631,35 @@ mod tests {
             Err(e) => e.to_string(),
         };
         assert!(err.contains("not found"), "unexpected error: {err}");
+    }
+
+    // ── Gradle 官方版本 JSON ───────────────────────────────────
+
+    const GRADLE_BODY: &str = r#"[
+      {"version":"9.9.3","snapshot":false,"broken":false,"nightly":false},
+      {"version":"9.10.0-rc-1","snapshot":false,"broken":false,"nightly":false},
+      {"version":"9.10.0-20261130000000+0000","snapshot":true,"broken":false,"nightly":false},
+      {"version":"9.8.1","snapshot":false,"broken":true,"nightly":false},
+      {"version":"9.10.0-20261129000000+0000","snapshot":false,"broken":false,"nightly":true},
+      {"version":"8.14.8","snapshot":false,"broken":false,"nightly":false},
+      {"version":"9.9.3","snapshot":false,"broken":false,"nightly":false}
+    ]"#;
+
+    #[test]
+    fn gradle_keeps_stable_versions_desc_and_dedups() {
+        let entries = GradleDiscovery.parse_version_data(GRADLE_BODY).unwrap();
+        let versions: Vec<&str> = entries.iter().map(|e| e.full_version.as_str()).collect();
+        assert_eq!(versions, vec!["9.9.3", "8.14.8"]);
+        assert_eq!(entries[0].feature_version.as_deref(), Some("9"));
+        assert_eq!(entries[1].feature_version.as_deref(), Some("8"));
+        assert_eq!(fuzzy_match_version(&entries, "8.14").unwrap().full_version, "8.14.8");
+    }
+
+    #[test]
+    fn gradle_falls_back_to_generic_version_shapes() {
+        let entries = GradleDiscovery.parse_version_data(r#"["9.9.3","8.14.8"]"#).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].full_version, "9.9.3");
     }
 
     // ── Java 供应商解析 ─────────────────────────────────────────
