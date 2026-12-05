@@ -671,7 +671,7 @@ impl GuiApp {
         cx: &mut Context<Self>,
     ) {
         let title = format!("{} {name} → {full_version}", self.lang.sdk.fuzzy_confirm_title);
-        let desc = self.lang.sdk.uninstall_confirm_desc;
+        let desc = self.lang.sdk.fuzzy_confirm_desc;
         let ok_text = self.lang.common.btn_ok;
         let cancel_text = self.lang.common.btn_cancel;
         let view = cx.entity();
