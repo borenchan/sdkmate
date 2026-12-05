@@ -20,9 +20,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::Path;
 
-// 安装对话框确认动作（Dialog 内确认按钮触发，根视图捕获后派发解析任务）
-actions!(sdkm_gui, [SubmitInstallDialog]);
-
 /// SDK 列表筛选
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SdkFilter {
@@ -952,7 +949,10 @@ fn remote_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyEleme
     body.into_any_element()
 }
 
-/// 顶部/底部安装按钮：弹安装输入 Dialog（确认经 action 冒泡到根视图派发解析）
+/// 顶部/底部安装按钮：弹安装输入 Dialog，确认后直接派发解析任务
+///
+/// 注意：AlertDialog 由 WindowState 的独立根层渲染，不在 GuiApp 的 action
+/// 冒泡链上，因此不能像普通子视图那样 `dispatch_action`；这里通过实体直接派发。
 fn open_install_dialog(app: &mut GuiApp, _: &ClickEvent, window: &mut Window, cx: &mut Context<GuiApp>) {
     let t = app.lang;
     // 清空上次输入
@@ -960,6 +960,7 @@ fn open_install_dialog(app: &mut GuiApp, _: &ClickEvent, window: &mut Window, cx
         state.set_value("", window, cx);
     });
     let input = app.sdk_page.install_input.clone();
+    let view = cx.entity();
     window.open_alert_dialog(cx, move |alert, _, _cx| {
         let input = input.clone();
         alert
@@ -977,9 +978,28 @@ fn open_install_dialog(app: &mut GuiApp, _: &ClickEvent, window: &mut Window, cx
             .confirm()
             .ok_text(t.sdk.btn_confirm_install)
             .cancel_text(t.common.btn_cancel)
-            .on_ok(move |_, window, cx| {
-                window.dispatch_action(Box::new(SubmitInstallDialog), cx);
-                true
+            .on_ok({
+                let view = view.clone();
+                move |_, _window, cx| {
+                    let view = view.clone();
+                    let mut dispatched = false;
+                    view.update(cx, |app, cx| {
+                        let version = app.sdk_page.install_input.read(cx).value().trim().to_string();
+                        if version.is_empty() {
+                            return;
+                        }
+                        let Some(name) = selected_sdk_name(app) else {
+                            return;
+                        };
+                        app.dispatch(TaskId::SdkInstallResolve { name, version }, cx);
+                        dispatched = true;
+                    });
+                    if !dispatched {
+                        // 没有可安装的输入/目标：保留弹窗，而不是静默关闭
+                        return false;
+                    }
+                    true
+                }
             })
     });
 }
