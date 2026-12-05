@@ -784,7 +784,7 @@ fn remote_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyEleme
     } else {
         let rows = slice.iter().enumerate().fold(v_flex().gap_1(), |acc, (i, r)| {
             let name = it.name.clone();
-            let version = r.full_version.clone();
+            let resolved = r.resolved.clone();
             let installed = r.installed;
             acc.child(
                 h_flex()
@@ -823,11 +823,15 @@ fn remote_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyEleme
                             None,
                             app.sdk_page.busy || app.sdk_page.resolving,
                             app.sdk_page.resolving,
-                            cx.listener(move |app, _, _window, cx| {
+                            cx.listener(move |app, _, window, cx| {
+                                let title =
+                                    format!("{} {name} {}", app.lang.sdk.install_running, resolved.full_version);
+                                let processing = app.lang.sdk.processing;
+                                app.open_progress_dialog(title, processing, window, cx);
                                 app.dispatch(
-                                    TaskId::SdkInstallResolve {
+                                    TaskId::SdkInstallExec {
                                         name: name.clone(),
-                                        version: version.clone(),
+                                        resolved: resolved.clone(),
                                     },
                                     cx,
                                 );

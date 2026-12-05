@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdkm_core::report::CoreEvent;
 use sdkm_core::self_update::SelfUpdateOutcome;
+use sdkm_core::version::ResolvedVersion;
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
@@ -666,10 +667,11 @@ impl GuiApp {
     pub fn open_fuzzy_confirm_dialog(
         &self,
         name: String,
-        full_version: String,
+        resolved: ResolvedVersion,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let full_version = resolved.full_version.clone();
         let title = format!("{} {name} → {full_version}", self.lang.sdk.fuzzy_confirm_title);
         let desc = self.lang.sdk.fuzzy_confirm_desc;
         let ok_text = self.lang.common.btn_ok;
@@ -685,13 +687,13 @@ impl GuiApp {
                 .on_ok({
                     let view = view.clone();
                     let name = name.clone();
-                    let full_version = full_version.clone();
+                    let resolved = resolved.clone();
                     move |_, window, cx| {
                         view.update(cx, |app, cx| {
                             app.dispatch(
                                 TaskId::SdkInstallExec {
                                     name: name.clone(),
-                                    version: full_version.clone(),
+                                    resolved: resolved.clone(),
                                 },
                                 cx,
                             );
@@ -699,7 +701,7 @@ impl GuiApp {
                         // 进度弹窗延后到确认框退出后：on_ok 里直接开会被确认框的延迟关闭连带关掉
                         let deferred = view.clone();
                         let d_name = name.clone();
-                        let d_version = full_version.clone();
+                        let d_version = resolved.full_version.clone();
                         window.defer(cx, move |window, cx| {
                             deferred.update(cx, |app, cx| {
                                 // 瞬时操作可能已完成：已完成不再弹窗
@@ -982,9 +984,10 @@ impl GuiApp {
             TaskId::SdkUninstall { name, version } => {
                 Some(with(s.toast_uninstalled, &[("{name}", name), ("{version}", version)]))
             }
-            TaskId::SdkInstallExec { name, version } => {
-                Some(with(s.toast_installed, &[("{name}", name), ("{version}", version)]))
-            }
+            TaskId::SdkInstallExec { name, resolved } => Some(with(
+                s.toast_installed,
+                &[("{name}", name), ("{version}", resolved.full_version.as_str())],
+            )),
             TaskId::SdkImportLocal { name, version, .. } => {
                 Some(with(s.toast_imported, &[("{name}", name), ("{version}", version)]))
             }
@@ -1190,31 +1193,20 @@ impl GuiApp {
                     self.sdk_page.apply_remote(result, window, cx);
                 }
             }
-            // 安装解析完成：fuzzy 弹窗确认，精确直接执行
+            // 安装解析完成：模糊输入先确认，精确直接执行（解析结果原样透传，不再二次解析）
             GuiEvent::Task {
-                outcome:
-                    TaskOutcome::ResolvedForInstall {
-                        name,
-                        full_version,
-                        fuzzy,
-                    },
+                outcome: TaskOutcome::ResolvedForInstall { name, resolved },
                 ..
             } => {
                 self.sdk_page.resolving = false;
-                if fuzzy {
-                    self.open_fuzzy_confirm_dialog(name, full_version, window, cx);
+                if resolved.fuzzy_matched {
+                    self.open_fuzzy_confirm_dialog(name, resolved, window, cx);
                 } else {
                     // 标题带上具体 SDK 和版本号
-                    let title = format!("{} {name} {full_version}", self.lang.sdk.install_running);
+                    let title = format!("{} {name} {}", self.lang.sdk.install_running, resolved.full_version);
                     let processing = self.lang.sdk.processing;
                     self.open_progress_dialog(title, processing, window, cx);
-                    self.dispatch(
-                        TaskId::SdkInstallExec {
-                            name,
-                            version: full_version,
-                        },
-                        cx,
-                    );
+                    self.dispatch(TaskId::SdkInstallExec { name, resolved }, cx);
                 }
             }
             GuiEvent::Task {

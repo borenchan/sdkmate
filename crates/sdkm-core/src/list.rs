@@ -3,8 +3,8 @@ use crate::manager::SdkManager;
 use crate::report::ProgressKind;
 use crate::version::github_releases::{ensure_per_page, github_api_headers, is_github_releases_url};
 use crate::version::{
-    VersionSource, fetch_java_list_majors, fetch_tomcat_entries, fetch_version_data, get_version_discovery,
-    list_java_versions,
+    ResolvedVersion, VersionSource, fetch_java_list_majors, fetch_tomcat_entries, fetch_version_data,
+    get_version_discovery, list_java_versions,
 };
 use anyhow::{Result, bail};
 use sdkm_util::builtin::DedicatedSdk;
@@ -41,6 +41,8 @@ impl SdkVersionItem {
 pub struct RemoteVersionItem {
     pub full_version: String,
     pub feature_version: Option<String>,
+    /// 安装所需完整元数据：远程列表已解析过一次，GUI 点击后直接透传安装，不再二次解析
+    pub resolved: ResolvedVersion,
     pub install_status: InstallStatus,
     /// 源 URL(用于透明展示)
     pub source_url: String,
@@ -299,6 +301,13 @@ impl SdkManager {
                 RemoteVersionItem {
                     full_version: entry.full_version.clone(),
                     feature_version: entry.feature_version.clone(),
+                    resolved: ResolvedVersion {
+                        full_version: entry.full_version.clone(),
+                        feature_version: entry.feature_version.clone(),
+                        release_tag: entry.release_tag.clone(),
+                        download_url: entry.download_url.clone(),
+                        fuzzy_matched: false,
+                    },
                     install_status: status,
                     source_url: source_display_url.to_string(),
                 }

@@ -133,6 +133,7 @@ pub static SEEDS: &[&SdkSeed] = &[
 - `SdkId` 只表示"是哪个 SDK"；`SdkId::dedicated()` 从种子表读取 `DedicatedSdk` 标记。
 - `get_version_discovery()` 是唯一分发点：有标记的走对应 `VersionDiscovery` 实现；无标记的（包括所有自定义 SDK）统一交给 `ConfigBasedDiscovery`，按 JSON 形状自动识别扁平字符串数组、`{version: ...}` 对象数组、GitHub Releases 数组（用 `asset_prefix` 选当前平台资产）。
 - 新增专属发现：加 `DedicatedSdk` 变体 → 实现 `VersionDiscovery` → 在 `get_version_discovery()` 加分支 → 补解析单测。需要多次请求或非 JSON 数据（Java、Tomcat 这类）还要在 `install::resolve_install_version_async` 与 `list` 侧提前分流，不能只靠 `parse_version_data`。
+- 远程列表条目已携带完整 `ResolvedVersion`（含直链/发布 tag），GUI 点击后直接安装，不再二次解析；手动输入版本仍走模糊匹配并在调用端确认。
 
 **下载规划器 `DownloadPlanner`**（`crates/sdkm-core/src/install/download_planner.rs`）
 

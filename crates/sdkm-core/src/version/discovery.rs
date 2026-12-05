@@ -25,7 +25,8 @@ use super::truncate;
 
 // ─── 数据结构 ────────────────────────────────────────────────────
 
-/// 解析后的版本结果
+/// 解析后的版本结果（携带安装所需元数据，可在 GUI 列表中透传后直接安装）
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedVersion {
     pub full_version: String,
     pub feature_version: Option<String>,
@@ -131,9 +132,35 @@ pub async fn resolve_sdk_version(
     network: &NetworkConfig,
     sink: &dyn EventSink,
 ) -> Result<ResolvedVersion> {
-    let body = fetch_version_data(client, source, cache_key, sdk_label, headers, cache_ttl_secs, network, sink).await?;
-    let entries = discovery.parse_version_data(&body)?;
+    let entries = fetch_version_entries(
+        client,
+        discovery,
+        source,
+        cache_key,
+        sdk_label,
+        headers,
+        cache_ttl_secs,
+        network,
+        sink,
+    )
+    .await?;
     fuzzy_match_version(&entries, version_input)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_version_entries(
+    client: &Client,
+    discovery: &dyn VersionDiscovery,
+    source: &VersionSource,
+    cache_key: &str,
+    sdk_label: &str,
+    headers: Option<HashMap<String, String>>,
+    cache_ttl_secs: u64,
+    network: &NetworkConfig,
+    sink: &dyn EventSink,
+) -> Result<Vec<VersionEntry>> {
+    let body = fetch_version_data(client, source, cache_key, sdk_label, headers, cache_ttl_secs, network, sink).await?;
+    discovery.parse_version_data(&body)
 }
 
 // ─── Java 多供应商版本发现 ──────────────────────────────────────
@@ -912,12 +939,7 @@ pub async fn resolve_tomcat_version(
     version_fallback: Option<&str>,
     version_input: &str,
 ) -> Result<ResolvedVersion> {
-    let entries = fetch_tomcat_entries(client, network, ttl, sink, version_root, version_fallback).await?;
-    if entries.is_empty() {
-        bail!(
-            "[Tomcat version lookup] no tomcat versions found at {version_root} — the mirror must expose an Apache-style HTML directory listing"
-        );
-    }
+    let entries = fetch_tomcat_entries_checked(client, network, ttl, sink, version_root, version_fallback).await?;
     let versions: Vec<String> = entries.iter().map(|e| e.full_version.clone()).collect();
     let matched = fuzzy_match_version_core(&versions, version_input)?;
     let entry = entries
@@ -931,6 +953,23 @@ pub async fn resolve_tomcat_version(
         download_url: None,
         fuzzy_matched: matched.fuzzy_matched,
     })
+}
+
+async fn fetch_tomcat_entries_checked(
+    client: &Client,
+    network: &NetworkConfig,
+    ttl: u64,
+    sink: &dyn EventSink,
+    version_root: &str,
+    version_fallback: Option<&str>,
+) -> Result<Vec<VersionEntry>> {
+    let entries = fetch_tomcat_entries(client, network, ttl, sink, version_root, version_fallback).await?;
+    if entries.is_empty() {
+        bail!(
+            "[Tomcat version lookup] no tomcat versions found at {version_root} — the mirror must expose an Apache-style HTML directory listing"
+        );
+    }
+    Ok(entries)
 }
 
 // ─── Node 版本发现 ──────────────────────────────────────────────
