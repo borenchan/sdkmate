@@ -272,7 +272,16 @@ sdkm current [SDK]
 ```
 
 - 无 `<SDK>`：打印 sdkm home，并以 `sdk / current / source` 三列表格展示所有 SDK 的生效版本。
-- `<SDK>`：单行显示该 SDK 的版本与来源，如 `ℹ️  java 21.0.5 (global)`。
+- `<SDK>`：显示该 SDK 的版本与来源，并追加两行绝对路径：
+
+  ```text
+  ℹ️  java 21.0.5 (global)
+      link:    /path/to/sdkm/links/java
+      version: /path/to/sdkm/store/java/21.0.5
+  ```
+
+  - `link`：稳定软链接目录 `<symlink_dir>/<sdk>`，适合配置 PATH、IDE 等外部工具。
+  - `version`：当前生效版本的真实目录 `<store>/<sdk>/<version>`；无生效版本时显示 `-`。
 
 `source` 列取值（按 [四层优先级](./usage.md#四层优先级解析) 取第一个命中层）：
 
@@ -286,7 +295,7 @@ sdkm current [SDK]
 
 ```bash
 sdkm current         # 所有 SDK 生效版本 + 来源
-sdkm c java          # 仅看 Java
+sdkm c java          # Java 版本、来源、链接目录与版本目录
 ```
 
 > 某 SDK 在 store 里存在但未注册（config 中无条目）时，会在 stderr 提示 `skip unregistered SDK directory`，不参与展示。

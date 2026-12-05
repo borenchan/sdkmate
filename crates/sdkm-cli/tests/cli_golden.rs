@@ -123,13 +123,21 @@ fn version_output() {
     );
 }
 
-/// current 单 SDK：全局来源标注（去色码后全等——单行无对齐）
+/// current 单 SDK：全局来源 + 链接目录 / 版本目录（去色码后全等）
 #[test]
 fn current_global_source() {
     let fx = Sandbox::new("cur_g");
     let out = run_in(&fx, &["current", "java"], &[]);
+    let link = norm(&fx, fx.root.join("links").join("java").to_string_lossy().as_bytes());
+    let version = norm(
+        &fx,
+        fx.root.join("store").join("java").join("21.0.5").to_string_lossy().as_bytes(),
+    );
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(plain(&fx, &out.stdout), "ℹ️  java 21.0.5 (global)\n");
+    assert_eq!(
+        plain(&fx, &out.stdout),
+        format!("ℹ️  java 21.0.5 (global)\n    link:    {link}\n    version: {version}\n")
+    );
 }
 
 /// current 三层优先级：project pin 与 session 覆盖全局
@@ -148,8 +156,17 @@ fn current_project_and_session_sources() {
 
     // session：SDKM_ACTIVE_JAVA 覆盖 project（最高层）
     let out = run_in(&fx, &["current", "java"], &[("SDKM_ACTIVE_JAVA", "8")]);
+    let link = norm(&fx, fx.root.join("links").join("java").to_string_lossy().as_bytes());
+    let version = norm(
+        &fx,
+        fx.root.join("store").join("java").join("8.0.492").to_string_lossy().as_bytes(),
+    );
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(plain(&fx, &out.stdout), "ℹ️  java 8.0.492 (session)\n");
+    let text = plain(&fx, &out.stdout);
+    assert!(
+        text.starts_with("ℹ️  java 8.0.492 (session)\n") && text.contains(&link) && text.contains(&version),
+        "got: {text:?}"
+    );
 }
 
 /// current 概览：未激活 SDK 显示 N/A（表格对齐空格不锁，token 断言）

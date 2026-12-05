@@ -444,47 +444,122 @@ fn sdk_detail(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyElemen
                         el.child(pill(t.sdk.scope_global, tks.primary_soft_bg, tks.primary_soft_fg))
                     }),
             )
-            .child(
-                // 安装路径：灰 label + 冒号，路径值用正文色区分
-                h_flex()
-                    .gap_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{}:", t.sdk.install_path)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(theme.foreground)
-                            .truncate()
-                            .child(it.current.as_ref().map(|v| format!("{}/{}", it.name, v)).unwrap_or_default()),
-                    )
-                    // 当前版本存在时提供“打开安装目录”入口（store/<sdk>/<version>）
-                    .when_some(it.current.clone().filter(|_| app.sys_info.store_path != "—"), |el, ver| {
-                        let dir = Path::new(&app.sys_info.store_path)
-                            .join(&it.name)
-                            .join(&ver)
-                            .to_string_lossy()
-                            .into_owned();
-                        el.child(
+            .when(it.current.is_some(), |el| {
+                let home_dir = app.sys_info.home_path.clone();
+                let link_dir = it.link_dir.clone();
+                let copy_link_dir = link_dir.clone();
+                let open_link_dir = link_dir.clone();
+                let link_display = relative_dir(&home_dir, &link_dir);
+                let version_dir = it.version_dir.clone().unwrap_or_default();
+                let version_display = relative_dir(&home_dir, &version_dir);
+                let open_dir = version_dir.clone();
+                let copy_version_dir = version_dir.clone();
+                el.child(
+                    // 链接目录：显示相对 SDKM_HOME 的路径，复制时使用完整绝对路径
+                    h_flex()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
                             div()
-                                .id(ElementId::Name(format!("open-sdk-dir-{}", it.name).into()))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{}:", t.sdk.link_dir)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .child(link_display),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::Name(format!("open-sdk-link-{}", it.name).into()))
+                                .flex_shrink_0()
                                 .cursor_pointer()
                                 .text_color(theme.muted_foreground)
                                 .hover(|s| s.text_color(theme.primary))
                                 .tooltip(move |window, cx| Tooltip::new(t.sdk.open_dir_tip).build(window, cx))
                                 .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.dispatch(TaskId::OpenFile { path: dir.clone() }, cx);
+                                    app.dispatch(
+                                        TaskId::OpenFile {
+                                            path: open_link_dir.clone(),
+                                        },
+                                        cx,
+                                    );
                                 }))
                                 .child(Icon::new(IconName::FolderOpen).small()),
                         )
-                    }),
-            ),
+                        .child(
+                            div()
+                                .id(ElementId::Name(format!("copy-sdk-link-{}", it.name).into()))
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .text_color(theme.muted_foreground)
+                                .hover(|s| s.text_color(theme.primary))
+                                .tooltip(move |window, cx| Tooltip::new(t.sdk.copy_link_tip).build(window, cx))
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_link_dir.clone()));
+                                    app.notify_success(app.lang.sdk.toast_link_copied.to_string(), window, cx);
+                                }))
+                                .child(Icon::new(IconName::Copy).small()),
+                        ),
+                )
+                .child(
+                    // 版本目录：显示相对 SDKM_HOME 的路径，复制完整路径；文件夹按钮打开真实目录
+                    h_flex()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{}:", t.sdk.version_dir)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .child(version_display),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::Name(format!("open-sdk-dir-{}", it.name).into()))
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .text_color(theme.muted_foreground)
+                                .hover(|s| s.text_color(theme.primary))
+                                .tooltip(move |window, cx| Tooltip::new(t.sdk.open_dir_tip).build(window, cx))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.dispatch(TaskId::OpenFile { path: open_dir.clone() }, cx);
+                                }))
+                                .child(Icon::new(IconName::FolderOpen).small()),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::Name(format!("copy-sdk-version-{}", it.name).into()))
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .text_color(theme.muted_foreground)
+                                .hover(|s| s.text_color(theme.primary))
+                                .tooltip(move |window, cx| Tooltip::new(t.sdk.copy_version_tip).build(window, cx))
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                        copy_version_dir.clone(),
+                                    ));
+                                    app.notify_success(app.lang.sdk.toast_version_copied.to_string(), window, cx);
+                                }))
+                                .child(Icon::new(IconName::Copy).small()),
+                        ),
+                )
+            }),
     );
 
     // ── 本地版本数 / 占用空间（优先使用手动刷新结果，否则回退概览缓存）──
@@ -608,6 +683,19 @@ fn selected_sdk_name(app: &GuiApp) -> Option<String> {
         .selected
         .and_then(|i| app.sdk_rows.as_ref().and_then(|rows| rows.get(i)))
         .map(|it| it.name.clone())
+}
+
+/// 展示相对 SDKM_HOME 的路径（如 links/java、store/java/21.0.5），复制仍使用完整路径
+fn relative_dir(home: &str, path: &str) -> String {
+    let home = Path::new(home);
+    let path_ref = Path::new(path);
+    if let Ok(rel) = path_ref.strip_prefix(home) {
+        let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        if !parts.is_empty() {
+            return parts.join("/");
+        }
+    }
+    path.to_string()
 }
 
 /// 详情小信息块（本地版本数 / 占用空间）
@@ -1153,4 +1241,30 @@ fn form_field(label: &str, control: Input) -> impl IntoElement {
 /// 空字符串转 None（表单可选项）
 fn non_empty(s: String) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relative_dir;
+    use std::path::Path;
+
+    #[test]
+    fn relative_dir_strips_home_prefix() {
+        let home = Path::new("sdkm-home");
+        let version_dir = home.join("store").join("java").join("21.0.5");
+        assert_eq!(
+            relative_dir(&home.to_string_lossy(), &version_dir.to_string_lossy()),
+            "store/java/21.0.5"
+        );
+    }
+
+    #[test]
+    fn relative_dir_falls_back_outside_home() {
+        let home = Path::new("sdkm-home");
+        let external = Path::new("outside").join("java");
+        assert_eq!(
+            relative_dir(&home.to_string_lossy(), &external.to_string_lossy()),
+            external.to_string_lossy().as_ref()
+        );
+    }
 }
