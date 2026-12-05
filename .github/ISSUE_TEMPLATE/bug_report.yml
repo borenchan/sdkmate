@@ -1,5 +1,6 @@
 name: 🐛 Bug 反馈
 description: sdkm 未按预期工作时报此表单
+title: "[Bug] "
 labels: ["bug"]
 body:
   - type: markdown
@@ -34,7 +35,7 @@ body:
         - P1
         - P2
     validations:
-      required: false
+      required: true
 
   - type: textarea
     id: doctor

@@ -1,0 +1,48 @@
+name: ❓ 问题咨询
+description: 使用 sdkm 遇到疑问、不确定是否为 bug 时选此模板
+title: "[Question] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提问！如果 sdkm 明确未按预期工作（可复现的报错/异常行为），请改用 **🐛 Bug 反馈** 模板，便于更快定位。
+        提问前请先搜索现有 issue 与文档，避免重复。
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: 前置确认
+      options:
+        - label: 我已搜索现有 issue 和文档（README / docs / FAQ），确认没有相同问题
+          required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: 你的问题
+      description: 想做什么、卡在哪一步、希望得到什么帮助。
+      placeholder: |
+        我想 ……，执行 `sdkm ……` 后 ……，不确定应该怎么处理。
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 相关环境与命令输出（可选）
+      description: 涉及版本、平台或具体命令时请补充，纯概念问题可留空。
+      placeholder: |
+        sdkm 版本（sdkm --version）：
+        操作系统：
+        执行的命令与完整输出：
+    validations:
+      required: false
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: 已尝试的方法（可选）
+      description: 看过的文档、试过的命令或配置。
+    validations:
+      required: false
