@@ -120,7 +120,7 @@ pub static SEEDS: &[&SdkSeed] = &[
 | `SdkSeed::gh_prefixed(name, version_url, prefix, exes)` | 标准 B 特例：资产前缀 ≠ SDK 名（`claude-code`→`claude`、`duckdb`→`duckdb_cli`） | 同上，仅资产前缀不同 |
 | `SdkSeed::gh_cdn(name, version_url, download_url, exes)` | 组合模式：GH 只有版本、下载走官方 CDN（helm/terraform/packer/consul/vault） | GH 版本源、Go arch 风格、进 PATH |
 
-`.bin("bin")` 用于解压后二进制在 `bin/` 子目录（cmake、gh）。标准 A 与专属路径 SDK（`lang.rs` 的 java/node/python/go/flutter、`toolchain.rs` 的 maven/gradle、`middleware.rs` 的 tomcat）版本与下载语义各不相同，仍用结构体字面量。专属路径由 `SdkSeed.dedicated`（`DedicatedSdk` 枚举）标记——判据是"需要手写版本发现/下载代码"，不是"是否内置"；无标记的内置 SDK 与自定义 SDK 一样全走通用引擎。
+`.bin("bin")` 用于解压后二进制在 `bin/` 子目录（cmake、gh）。标准 A 与专属路径 SDK（`lang.rs` 的 java/node/python/go/flutter、`toolchain.rs` 的 maven/gradle、`middleware.rs` 的 tomcat）版本与下载语义各不相同，仍用结构体字面量。专属路径由 `SdkSeed.dedicated`（`DedicatedSdk` 枚举）标记——判据是"需要手写版本发现/下载代码"，不是"是否内置"；无标记的内置 SDK 与自定义 SDK 一样全走通用流程。
 
 > 资产前缀默认是 **SDK 名**而不是主命令名——GH 资产普遍以项目名命名（`ripgrep-*` 里的主命令却是 `rg`），只有资产前缀与项目名都不同才需要 `gh_prefixed`。这也避免了"资产名对不上、安装时才失败"的隐蔽错误。
 
