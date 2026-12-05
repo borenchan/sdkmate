@@ -2,7 +2,7 @@ use crate::config::SdkmConfig;
 use crate::env::{EnvOperation, OsEnvOperation};
 use crate::report::EventSink;
 use sdkm_util::path::get_sdkm_config_path;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -40,8 +40,8 @@ impl SdkManager {
         })
     }
     /// 校验 SDK 名称是否在配置中注册
-    pub fn match_valid_sdk(&self, sdk_name: &str) -> anyhow::Result<Sdk> {
-        let sdk = Sdk::from_str(sdk_name)?;
+    pub fn match_valid_sdk(&self, sdk_name: &str) -> anyhow::Result<SdkId> {
+        let sdk = SdkId::from_str(sdk_name)?;
         if !self.config.exist_sdk(&sdk) {
             anyhow::bail!(
                 "Unregistered SDK `{}`. Register it with: `sdkm config add-sdk {}` \

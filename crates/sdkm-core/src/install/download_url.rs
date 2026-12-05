@@ -4,28 +4,29 @@
 // 此处集中为一个按 SDK 分发的自由函数。
 
 use anyhow::Result;
+use sdkm_util::builtin::DedicatedSdk;
 use sdkm_util::config_helper::{
     ArchStyle, OsStyle, PLACEHOLDER_ARCH, PLACEHOLDER_FEATURE_VERSION, PLACEHOLDER_OS, PLACEHOLDER_OS_EXT,
     PLACEHOLDER_PLATFORM, PLACEHOLDER_RELEASE_TAG, PLACEHOLDER_VERSION, TemplateRenderer, detect_arch_with, detect_ext,
     detect_os_with, detect_platform_triple,
 };
-use sdkm_util::sdk::{BuiltinSdk, Sdk};
+use sdkm_util::sdk::SdkId;
 
 use crate::config::SdkConfig;
 use crate::version::ResolvedVersion;
 
 /// 按 SDK 构建下载 URL(模板渲染或使用直链)
 ///
-/// `sdk_conf` 供 Custom 分支读取用户配置的 os_style/arch_style（标准 A 自定义 SDK 的
-/// 风格配置化；未配置时保持 Default 风格的历史行为）
+/// `sdk_conf` 供通用模板分支读取用户配置的 os_style/arch_style；未配置时保持
+/// Default 风格的历史行为。
 pub fn build_download_url(
-    sdk: &Sdk,
+    sdk: &SdkId,
     sdk_conf: &SdkConfig,
     template: &str,
     resolved: &ResolvedVersion,
 ) -> Result<String> {
-    match sdk {
-        Sdk::Built(BuiltinSdk::Java) => {
+    match sdk.dedicated() {
+        Some(DedicatedSdk::Java) => {
             let mut r = TemplateRenderer::new()
                 .var(PLACEHOLDER_OS, detect_os_with(OsStyle::Adoptium))
                 .var(PLACEHOLDER_ARCH, detect_arch_with(ArchStyle::Adoptium))
@@ -35,13 +36,13 @@ pub fn build_download_url(
             }
             r.render(template)
         }
-        Sdk::Built(BuiltinSdk::Node) => TemplateRenderer::new()
+        Some(DedicatedSdk::Node) => TemplateRenderer::new()
             .var(PLACEHOLDER_OS, detect_os_with(OsStyle::Short))
             .var(PLACEHOLDER_ARCH, detect_arch_with(ArchStyle::Default))
             .var(PLACEHOLDER_OS_EXT, detect_ext())
             .var(PLACEHOLDER_VERSION, format!("v{}", resolved.full_version))
             .render(template),
-        Sdk::Built(BuiltinSdk::Python) => {
+        Some(DedicatedSdk::Python) => {
             // 如果已有直链(来自 uv metadata),直接使用
             if let Some(url) = &resolved.download_url {
                 return Ok(url.clone());
@@ -55,26 +56,26 @@ pub fn build_download_url(
             }
             r.render(template)
         }
-        Sdk::Built(BuiltinSdk::Maven) => TemplateRenderer::new()
+        Some(DedicatedSdk::Maven) => TemplateRenderer::new()
             .var(PLACEHOLDER_OS_EXT, detect_ext())
             .var(PLACEHOLDER_VERSION, &resolved.full_version)
             .render(template),
         // Go：os 用 Default（linux/darwin/windows），arch 用 Go 风格（amd64/arm64/386）
-        Sdk::Built(BuiltinSdk::Go) => TemplateRenderer::new()
+        Some(DedicatedSdk::Go) => TemplateRenderer::new()
             .var(PLACEHOLDER_OS, detect_os_with(OsStyle::Default))
             .var(PLACEHOLDER_ARCH, detect_arch_with(ArchStyle::Go))
             .var(PLACEHOLDER_OS_EXT, detect_ext())
             .var(PLACEHOLDER_VERSION, &resolved.full_version)
             .render(template),
         // Flutter：版本发现直接产出官方归档直链；模板仅在用户显式覆盖 download_url 时使用。
-        Sdk::Built(BuiltinSdk::Flutter) => TemplateRenderer::new()
+        Some(DedicatedSdk::Flutter) => TemplateRenderer::new()
             .var(PLACEHOLDER_OS, detect_os_with(OsStyle::Default))
             .var(PLACEHOLDER_ARCH, detect_arch_with(ArchStyle::Default))
             .var(PLACEHOLDER_OS_EXT, detect_ext())
             .var(PLACEHOLDER_VERSION, &resolved.full_version)
             .render(template),
         // Tomcat：Apache 归档路径含主版本目录（tomcat-{feature_version}/v{version}/...）
-        Sdk::Built(BuiltinSdk::Tomcat) => {
+        Some(DedicatedSdk::Tomcat) => {
             let mut r = TemplateRenderer::new()
                 .var(PLACEHOLDER_OS, detect_os_with(OsStyle::Default))
                 .var(PLACEHOLDER_ARCH, detect_arch_with(ArchStyle::Default))
@@ -85,9 +86,10 @@ pub fn build_download_url(
             }
             r.render(template)
         }
-        // custom SDK（含引擎型内置种子）：os/arch 风格可由 config 配置（如 helm/terraform 的
-        // amd64 命名配 arch_style="go"），未配置时保持 Default 风格的历史行为
-        Sdk::Custom(_) => {
+        // 通用模板分支：未手写专属路径的 SDK（含自定义 SDK 与 helm/terraform 等模板型内置）。
+        // os/arch 风格可由 config 配置（如 helm/terraform 的 amd64 命名配 arch_style="go"），
+        // 未配置时保持 Default 风格的历史行为。
+        _ => {
             let os_style = sdk_conf
                 .os_style
                 .as_deref()

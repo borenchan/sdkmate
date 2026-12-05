@@ -10,7 +10,7 @@ use crate::manager::SdkManager;
 use crate::project_config::{ProjectConfig, find_parent_config, read_project_config, write_project_config};
 use anyhow::{Context, Result};
 use sdkm_util::consts::PROJECT_CONFIG_FILE_NAME;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use sdkm_util::shell::Shell;
 use std::collections::BTreeMap;
 use std::env;
@@ -19,7 +19,7 @@ impl SdkManager {
     /// 设置项目级版本：写当前目录 `.sdkm.toml`
     ///
     /// 本地已装且模糊匹配成功才写（写精确版本）；未装/匹配失败直接 Err 拒绝写入。
-    pub fn use_project_version(&self, sdk: &Sdk, version_input: &str) -> Result<()> {
+    pub fn use_project_version(&self, sdk: &SdkId, version_input: &str) -> Result<()> {
         // 校验 SDK 已注册（与 switch/install 同语义）
         self.config.find_sdk_ok(sdk)?;
 
@@ -58,7 +58,7 @@ impl SdkManager {
     ///
     /// 显式操作按 LIFO 顶到 PATH 最前（用户最新意图优先）；之后 hook 以新位置为锚。
     /// **禁 stdout 事件**：返回值由 CLI 层 println 到 stdout 供 eval，诊断走 stderr。
-    pub fn use_session_version(&self, shell: Shell, sdk: &Sdk, version_input: &str) -> Result<String> {
+    pub fn use_session_version(&self, shell: Shell, sdk: &SdkId, version_input: &str) -> Result<String> {
         let resolved = self.resolve_installed_version(sdk, version_input)?.version;
         Ok(self.generate_use_script(shell, &sdk.to_string(), &resolved))
     }

@@ -19,7 +19,7 @@ use sdkm_core::manager::SdkManager;
 use sdkm_core::project_config::ProjectConfig;
 use sdkm_core::report::null_sink;
 use sdkm_util::consts::{ENV_HOOK_BASE_PATH, ENV_HOOK_INJECTED_PATHS, PATH_LIST_SEPARATOR, PROJECT_CONFIG_FILE_NAME};
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use sdkm_util::shell::Shell;
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -150,7 +150,7 @@ fn use_session_version_four_shells() {
     let env = setup(&config);
     make_version_dir(&env, "java", "21.0.2+9");
     let manager = make_manager(config);
-    let java = Sdk::from_str("java").unwrap();
+    let java = SdkId::from_str("java").unwrap();
 
     for shell in Shell::ALL {
         let script = manager.use_session_version(shell, &java, "21").unwrap();
@@ -178,7 +178,7 @@ fn use_session_version_uninstalled_bails() {
     let env = setup(&config);
     make_version_dir(&env, "java", "21.0.2+9");
     let manager = make_manager(config);
-    let java = Sdk::from_str("java").unwrap();
+    let java = SdkId::from_str("java").unwrap();
     let res = manager.use_session_version(Shell::Bash, &java, "99");
     assert!(res.is_err(), "未装版本应 bail，不允许写入会话覆盖");
 }

@@ -9,7 +9,7 @@ use crate::install::extractor::{locate_bin_dir, move_dir};
 use crate::manager::SdkManager;
 use anyhow::{Context, Result, bail};
 use sdkm_util::path::get_installed_sdks_dir;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,7 @@ impl SdkManager {
     /// - 版本名唯一：目标目录已存在直接拒绝
     /// - 链接/junction 源目录拒绝（store 必须是真实目录，move 链接会把激活环境搬走）
     /// - 跨盘时 move_dir 自动退化为 copy+delete（等效移动）；失败回滚半成品
-    pub fn import_local_version(&self, sdk: &Sdk, src_dir: &Path, version: &str) -> Result<()> {
+    pub fn import_local_version(&self, sdk: &SdkId, src_dir: &Path, version: &str) -> Result<()> {
         let version = version.trim();
         if version.is_empty() {
             bail!("version name must not be empty");

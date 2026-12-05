@@ -25,11 +25,12 @@ pub use fuzzy::{
 pub use github_releases::{ensure_per_page, github_api_headers, is_github_releases_url};
 
 use anyhow::Result;
-use sdkm_util::sdk::{BuiltinSdk, Sdk};
+use sdkm_util::builtin::DedicatedSdk;
+use sdkm_util::sdk::SdkId;
 
 /// 本地已装版本匹配入口：Java 走供应商后缀感知匹配，其余 SDK 走通用模糊匹配
-pub fn match_installed_version(sdk: &Sdk, versions: &[String], input: &str) -> Result<FuzzyMatch> {
-    if matches!(sdk, Sdk::Built(BuiltinSdk::Java)) {
+pub fn match_installed_version(sdk: &SdkId, versions: &[String], input: &str) -> Result<FuzzyMatch> {
+    if sdk.dedicated() == Some(DedicatedSdk::Java) {
         fuzzy_match_version_with_vendor(versions, input)
     } else {
         fuzzy_match_version_core(versions, input)

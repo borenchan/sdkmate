@@ -8,9 +8,9 @@ use crate::report::EventSink;
 use anyhow::{Context, Result, bail};
 use regex_lite::Regex;
 use reqwest::Client;
-use sdkm_util::builtin::find_seed;
+use sdkm_util::builtin::{DedicatedSdk, find_seed};
 use sdkm_util::config_helper::{ArchStyle, OsStyle, detect_arch_with, detect_os_with, detect_platform_triple};
-use sdkm_util::sdk::{BuiltinSdk, Sdk};
+use sdkm_util::sdk::SdkId;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -94,14 +94,14 @@ impl VersionDiscovery for MultiRequestDiscovery {
 /// GitHub Releases 数组（标准 B，`asset_prefix` 作资产前缀门：内置种子取种子里的
 /// 资产前缀（默认即 SDK 名，claude-code→"claude" 等例外显式指定），自定义 SDK 取名字本身）。
 /// GH 形状靠 JSON 结构识别而非 URL——本地镜像/代理/测试 server 同样生效。
-pub fn get_version_discovery(sdk: &Sdk, _version_url: &str) -> Box<dyn VersionDiscovery> {
-    match sdk {
-        Sdk::Built(BuiltinSdk::Java) | Sdk::Built(BuiltinSdk::Tomcat) => Box::new(MultiRequestDiscovery),
-        Sdk::Built(BuiltinSdk::Node) => Box::new(NodeDiscovery),
-        Sdk::Built(BuiltinSdk::Python) => Box::new(PythonDiscovery),
-        Sdk::Built(BuiltinSdk::Maven) => Box::new(MavenDiscovery),
-        Sdk::Built(BuiltinSdk::Go) => Box::new(GoDiscovery),
-        Sdk::Built(BuiltinSdk::Flutter) => Box::new(FlutterDiscovery),
+pub fn get_version_discovery(sdk: &SdkId, _version_url: &str) -> Box<dyn VersionDiscovery> {
+    match sdk.dedicated() {
+        Some(DedicatedSdk::Java | DedicatedSdk::Tomcat) => Box::new(MultiRequestDiscovery),
+        Some(DedicatedSdk::Node) => Box::new(NodeDiscovery),
+        Some(DedicatedSdk::Python) => Box::new(PythonDiscovery),
+        Some(DedicatedSdk::Maven) => Box::new(MavenDiscovery),
+        Some(DedicatedSdk::Go) => Box::new(GoDiscovery),
+        Some(DedicatedSdk::Flutter) => Box::new(FlutterDiscovery),
         _ => {
             let sdk_name = sdk.to_string();
             let prefix = find_seed(&sdk_name)

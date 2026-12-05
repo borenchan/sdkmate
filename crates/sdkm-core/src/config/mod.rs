@@ -18,7 +18,7 @@ use sdkm_util::path::{
     get_sdkm_home,
 };
 use sdkm_util::region::is_china_mainland_timezone;
-use sdkm_util::sdk::Sdk;
+use sdkm_util::sdk::SdkId;
 use sdkm_util::shell::{Shell, detect_shell};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -428,9 +428,9 @@ impl SdkmConfig {
                 }
                 Some(index) => {
                     let conf = &mut self.sdks[index];
-                    // None/空串都视为未设置（老配置里该字段可能根本不存在）
+                    // None = 老配置缺字段，补种子默认值；空串 = 用户显式关闭该源，保留。
                     let fill = |dst: &mut Option<String>, src: &str| {
-                        if !src.is_empty() && dst.as_deref().is_none_or(|v| v.trim().is_empty()) {
+                        if !src.is_empty() && dst.is_none() {
                             *dst = Some(src.to_string());
                             true
                         } else {
@@ -523,21 +523,21 @@ impl SdkmConfig {
         Ok(())
     }
 
-    pub fn find_sdk(&self, sdk: &Sdk) -> Option<&SdkConfig> {
-        self.sdks.iter().find(|s| s.name == sdk.to_string())
+    pub fn find_sdk(&self, sdk: &SdkId) -> Option<&SdkConfig> {
+        self.sdks.iter().find(|s| s.name == sdk.as_str())
     }
-    pub fn find_sdk_mut(&mut self, sdk: &Sdk) -> Option<&mut SdkConfig> {
-        self.sdks.iter_mut().find(|s| s.name == sdk.to_string())
+    pub fn find_sdk_mut(&mut self, sdk: &SdkId) -> Option<&mut SdkConfig> {
+        self.sdks.iter_mut().find(|s| s.name == sdk.as_str())
     }
-    pub fn find_sdk_ok(&self, sdk: &Sdk) -> Result<&SdkConfig> {
+    pub fn find_sdk_ok(&self, sdk: &SdkId) -> Result<&SdkConfig> {
         self.find_sdk(sdk)
             .ok_or_else(|| anyhow::anyhow!("Unregistered SDK:`{}` please check config!", sdk))
     }
-    pub fn find_sdk_mut_ok(&mut self, sdk: &Sdk) -> Result<&mut SdkConfig> {
+    pub fn find_sdk_mut_ok(&mut self, sdk: &SdkId) -> Result<&mut SdkConfig> {
         self.find_sdk_mut(sdk)
             .ok_or_else(|| anyhow::anyhow!("Unregistered SDK:`{}` please check config!", sdk))
     }
-    pub fn exist_sdk(&self, sdk: &Sdk) -> bool {
+    pub fn exist_sdk(&self, sdk: &SdkId) -> bool {
         self.find_sdk(sdk).is_some()
     }
 
@@ -1629,5 +1629,21 @@ mod reset_tests {
 
         // 幂等：再跑无改动
         assert!(!config.merge_seed_defaults());
+    }
+
+    #[test]
+    fn merge_seed_defaults_preserves_explicit_empty_strings() {
+        let mut config = SdkmConfig::default();
+        let maven = config.sdks.iter_mut().find(|s| s.name == "maven").unwrap();
+        maven.version_fallback_url = None;
+        maven.download_fallback_url = Some(String::new());
+
+        assert!(config.merge_seed_defaults());
+
+        let seed = find_seed("maven").unwrap();
+        let maven = find(&config, "maven");
+        assert_eq!(maven.version_fallback_url.as_deref(), seed.version_fallback_url);
+        // 空串是显式关闭备源，不能被种子回填
+        assert_eq!(maven.download_fallback_url.as_deref(), Some(""));
     }
 }

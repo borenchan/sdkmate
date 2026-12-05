@@ -1,11 +1,13 @@
+pub mod download_planner;
 pub mod download_url;
 pub mod downloader;
 pub mod extractor;
 
 use anyhow::{Context, Result, bail};
+use sdkm_util::builtin::DedicatedSdk;
 use sdkm_util::consts::SDKM_TMP_DIR;
 use sdkm_util::path::{get_installed_sdks_dir, get_sdkm_home};
-use sdkm_util::sdk::{BuiltinSdk, Sdk};
+use sdkm_util::sdk::SdkId;
 use sdkm_util::{bail_bug, try_bug};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,16 +20,14 @@ use crate::version::{
     ResolvedVersion, VersionSource, get_version_discovery, resolve_java_version, resolve_sdk_version,
     resolve_tomcat_version,
 };
-use download_url::build_download_url;
+use download_planner::{DownloadContext, select_download_planner};
 use downloader::{build_download_client, build_reqwest_client, download_best};
 use extractor::{extract_archive, locate_bin_dir, normalize_extracted_dir, verify_extraction};
-use sdkm_util::builtin::find_seed_by_variant;
-
 impl SdkManager {
     /// 解析安装版本（模糊输入 → 精确版本；网络查询/缓存/主备源）。只读零副作用，
     /// 供调用端展示解析结果并获取用户确认后执行安装；模糊确认在调用端做（core 零 stdin）。
     /// runtime 由调用端持有（CLI/GUI 常驻 runtime 直调）
-    pub async fn resolve_install_version_async(&self, sdk: &Sdk, version_input: &str) -> Result<ResolvedVersion> {
+    pub async fn resolve_install_version_async(&self, sdk: &SdkId, version_input: &str) -> Result<ResolvedVersion> {
         let sdk_conf = self.config.find_sdk_ok(sdk)?;
         let sdk_name = sdk.to_string();
 
@@ -41,10 +41,10 @@ impl SdkManager {
         let client = build_reqwest_client(&self.config.network)?;
         let cache_ttl = self.config.network.cache_ttl_secs as u64;
 
-        let resolved = if let Sdk::Built(BuiltinSdk::Java) = sdk {
+        let resolved = if sdk.dedicated() == Some(DedicatedSdk::Java) {
             // Java 多供应商解析（sdkman 式后缀 / `vendor@major` 输入；下载直链来自各供应商 API）
             resolve_java_version(&client, &self.config.network, cache_ttl, self.sink.as_ref(), version_input).await?
-        } else if let Sdk::Built(BuiltinSdk::Tomcat) = sdk {
+        } else if sdk.dedicated() == Some(DedicatedSdk::Tomcat) {
             // Tomcat：Apache 归档两级 HTML 目录（root → 分支）多请求发现，下载走 config 模板
             let root = sdk_conf.version_url.clone().unwrap_or_default();
             if root.is_empty() {
@@ -126,7 +126,12 @@ impl SdkManager {
     /// 安装已解析的 SDK 版本（通用主备 + 已装检测 + 下载解压验证清理）。
     /// 版本解析与模糊确认归调用端；执行段保留已装检测自查。
     /// 错误用 ? 传播（用户取消/网络失败不标 BugReport），真正的 bug 在内部用 try_bug!/bail_bug! 精确标记
-    pub async fn install_sdk_async(&mut self, sdk: &Sdk, resolved: &ResolvedVersion, auto_switch: bool) -> Result<()> {
+    pub async fn install_sdk_async(
+        &mut self,
+        sdk: &SdkId,
+        resolved: &ResolvedVersion,
+        auto_switch: bool,
+    ) -> Result<()> {
         let sdk_conf = self.config.find_sdk_ok(sdk)?;
         let sdk_name = sdk.to_string();
 
@@ -162,43 +167,16 @@ impl SdkManager {
             .info(format!("{} {} is not installed locally, proceeding...", sdk_name, full_version));
 
         // ── Phase 3: 构建下载 URL（主/备 + 候选源）────────────────
-        let download_url = if let Some(direct) = resolved.download_url.clone() {
-            // 版本发现源直接给出下载直链（如部分 GitHub release）
-            direct
-        } else {
-            // 走 download_url 模板渲染；模板缺失 = 本地 switch-only SDK，无法远程安装
-            let template = sdk_conf.download_url.as_ref().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "`{}` has no download_url configured and cannot be installed remotely. \
-                     This is a local switch-only SDK — place the version dir at `store/{}/{}` manually, \
-                     or set a download_url via `sdkm config set sdk.{}.download_url <url>`.",
-                    sdk_name,
-                    sdk_name,
-                    full_version,
-                    sdk_name
-                )
-            })?;
-            build_download_url(sdk, sdk_conf, template, &resolved)?
-        };
+        let plan = select_download_planner(sdk_conf, resolved).plan(&DownloadContext {
+            sdk,
+            sdk_config: sdk_conf,
+            resolved,
+        })?;
+        let download_url = plan.primary_url;
         let mut candidates = self.config.network.download_candidates(&download_url);
 
-        let fallback_raw = sdk_conf
-            .download_fallback_url
-            .clone()
-            .or_else(|| {
-                // 内置 SDK 的静态备源
-                match sdk {
-                    Sdk::Built(b) => {
-                        find_seed_by_variant(b).and_then(|c| c.download_fallback_url.map(|s| s.to_string()))
-                    }
-                    _ => None,
-                }
-            })
-            .map(|fallback_template| {
-                // 备源 URL 模板一律渲染（含直链场景：{version} 取解析后的版本号，
-                // 支持国内镜像模板作为 GH 直链失败的备源）
-                build_download_url(sdk, sdk_conf, &fallback_template, &resolved).unwrap_or(fallback_template)
-            });
+        // 备源已由下载规划器渲染；主备同资产时合并候选，异形态时保留独立备源组。
+        let fallback_raw = plan.fallback_url;
 
         // 主备指向同一资产（文件名一致）时合并候选：探测选最快 + 跨源断点续传；
         // 文件名不同（自定义 SDK 的异形态备源）则保留分组，主源整组失败才试备源

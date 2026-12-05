@@ -1,8 +1,8 @@
 // 内置 SDK 注册表（统一种子源）
 //
 // 每个内置 SDK 一条 `SdkSeed`：描述它的版本源、下载模板、二进制布局等静态属性。
-// init 时物化为 config.toml 的 [[sdk]] 条目（`ensure_builtin_sdks` 负责增量补全），
-// 运行时除 `Sdk::Built` 专属路径（Java 两步查询、下载模板分支）外统一读 config。
+// init 时物化为 config.toml 的 [[sdk]] 条目（读配置时 `merge_seed_defaults` 负责增量补全），
+// 运行时除 `DedicatedSdk` 专属路径（Java 两步查询、下载模板分支）外统一读 config。
 //
 // 三类远程接入形态（见 docs/custom-sdk.md；另有本地 switch-only，不产生内置种子）：
 // - 标准 A（模板直链）：version_url 返回版本列表 JSON + download_url 占位符模板
@@ -31,15 +31,57 @@ mod middleware;
 mod toolchain;
 
 use crate::config_helper::{ArchStyle, OsStyle};
-use crate::sdk::BuiltinSdk;
+use std::fmt::{self, Display, Formatter};
+
+/// 需要手写专属代码路径的内置 SDK。
+///
+/// 判据是“是否需要专属版本发现/下载/编排逻辑”，不是“是否内置”。
+/// 其余内置 SDK 与用户自定义 SDK 都走通用流程。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DedicatedSdk {
+    /// Java development kit（双步版本查询 + 多供应商）
+    Java,
+    /// Apache Maven（XML 版本元数据 + 模板直链）
+    Maven,
+    /// Node.js（v 前缀 + 平台命名差异）
+    Node,
+    /// Python（uv metadata + python-build-standalone）
+    Python,
+    /// Go（go.dev JSON + Go 风格平台名）
+    Go,
+    /// Flutter（平台归档元数据）
+    Flutter,
+    /// Apache Tomcat（HTML 目录索引多请求发现）
+    Tomcat,
+}
+
+impl DedicatedSdk {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Java => "java",
+            Self::Maven => "maven",
+            Self::Node => "node",
+            Self::Python => "python",
+            Self::Go => "go",
+            Self::Flutter => "flutter",
+            Self::Tomcat => "tomcat",
+        }
+    }
+}
+
+impl Display for DedicatedSdk {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// 内置 SDK 注册条目
 #[derive(Debug)]
 pub struct SdkSeed {
     /// SDK 名（config.toml 中的唯一标识，同时用于 is_builtin_sdk 保护）
     pub name: &'static str,
-    /// 对应 BuiltinSdk 枚举变体；None = 引擎型 SDK（无专属代码路径，全走通用引擎）
-    pub variant: Option<BuiltinSdk>,
+    /// 是否需要手写专属代码路径；None = 全走通用流程
+    pub dedicated: Option<DedicatedSdk>,
     /// 版本发现主源 URL（空串 = 无远程版本发现，仅精确版本安装）
     pub version_url: &'static str,
     /// 版本发现备源 URL（主源失败时回退）
@@ -81,7 +123,7 @@ impl SdkSeed {
     ) -> Self {
         SdkSeed {
             name,
-            variant: None,
+            dedicated: None,
             version_url,
             version_fallback_url: None,
             download_url: None,
@@ -123,7 +165,7 @@ impl SdkSeed {
     ) -> Self {
         SdkSeed {
             name,
-            variant: None,
+            dedicated: None,
             version_url,
             version_fallback_url: None,
             download_url: Some(download_url),
@@ -160,9 +202,9 @@ pub fn find_seed(name: &str) -> Option<&'static SdkSeed> {
     all_seeds().find(|s| s.name == name)
 }
 
-/// 按 BuiltinSdk 变体查找内置种子（仅专属路径 SDK 有 variant）
-pub fn find_seed_by_variant(sdk: &BuiltinSdk) -> Option<&'static SdkSeed> {
-    all_seeds().find(|s| s.variant.as_ref().is_some_and(|v| v == sdk))
+/// 按专属实现标记查找内置种子（仅专属路径 SDK 有 dedicated）
+pub fn find_seed_by_dedicated(sdk: DedicatedSdk) -> Option<&'static SdkSeed> {
+    all_seeds().find(|s| s.dedicated == Some(sdk))
 }
 
 /// 名字是否为内置 SDK（remove-sdk / 字段删除保护）
@@ -205,12 +247,12 @@ mod tests {
         }
     }
 
-    /// 专属路径 SDK 的 variant 唯一（find_seed_by_variant 只返回首个命中）。
+    /// 专属路径 SDK 的 dedicated 标记唯一（find_seed_by_dedicated 只返回首个命中）。
     #[test]
-    fn variants_are_unique() {
+    fn dedicated_paths_are_unique() {
         for seed in all_seeds() {
-            if let Some(variant) = &seed.variant {
-                assert_eq!(find_seed_by_variant(variant).map(|s| s.name), Some(seed.name));
+            if let Some(dedicated) = seed.dedicated {
+                assert_eq!(find_seed_by_dedicated(dedicated).map(|s| s.name), Some(seed.name));
             }
         }
     }

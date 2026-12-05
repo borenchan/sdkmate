@@ -7,8 +7,9 @@ use crate::version::{
     list_java_versions,
 };
 use anyhow::{Result, bail};
+use sdkm_util::builtin::DedicatedSdk;
 use sdkm_util::path::get_installed_sdks_dir;
-use sdkm_util::sdk::{BuiltinSdk, Sdk};
+use sdkm_util::sdk::SdkId;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -17,14 +18,14 @@ use std::str::FromStr;
 
 #[derive(Debug)]
 pub struct SdkVersionItem {
-    pub sdk: Sdk,
+    pub sdk: SdkId,
     pub sdk_version: String,
     pub sdk_dir: PathBuf,
     pub is_active: bool,
 }
 
 impl SdkVersionItem {
-    pub fn new(sdk: Sdk, sdk_dir: PathBuf, is_active: bool) -> Self {
+    pub fn new(sdk: SdkId, sdk_dir: PathBuf, is_active: bool) -> Self {
         let cow = sdk_dir.file_name().unwrap_or(OsStr::new("(empty dir)")).to_string_lossy();
         Self {
             sdk,
@@ -59,7 +60,7 @@ pub enum InstallStatus {
 /// 已注册 SDK 概览条目(第一层 SDK 选择 TUI / 非 TTY 概览共用)
 #[derive(Debug)]
 pub struct RegisteredSdkItem {
-    pub sdk: Sdk,
+    pub sdk: SdkId,
     /// config 注册名
     pub name: String,
     /// store 中是否已安装(存在版本目录)
@@ -126,7 +127,7 @@ impl SdkManager {
     /// 执行段 / 项目层 env 注入 / TUI / ls），各自对空列表的语义不同（bail / 静默降级 /
     /// 展示提示）；在数据函数里发提示会污染 `eval "$(sdkm env)"` 的 stdout 捕获（hook 报
     /// command not found），并造成与调用端 bail 的重复提示
-    pub fn list_local_sdk_versions(&self, sdk: &Sdk) -> Result<Vec<SdkVersionItem>> {
+    pub fn list_local_sdk_versions(&self, sdk: &SdkId) -> Result<Vec<SdkVersionItem>> {
         let sdk_conf = self.config.find_sdk_ok(sdk)?;
         let sdks_root_dir = get_installed_sdks_dir()?;
         let sdk_dir = sdks_root_dir
@@ -160,7 +161,7 @@ impl SdkManager {
         let sdks_root_dir = get_installed_sdks_dir()?;
         let mut items = Vec::with_capacity(self.config.sdks.len());
         for sdk_conf in &self.config.sdks {
-            let sdk = Sdk::from_str(&sdk_conf.name)?;
+            let sdk = SdkId::from_str(&sdk_conf.name)?;
             let installed = sdks_root_dir.join(&sdk_conf.name).is_dir();
             let current = sdk_conf.current_version.clone();
             let has_version_url = sdk_conf.version_url.as_deref().is_some_and(|u| !u.is_empty());
@@ -184,7 +185,7 @@ impl SdkManager {
     /// 复用 version 模块的 fetch_version_data + parse_version_data 管线。
     /// 缓存优先 + TTL,确保后续调用即时响应。
     /// 拉取远程版本列表（磁盘缓存/TTL 在内；runtime 由调用端持有，CLI 的 TUI 选择器同用此口）
-    pub async fn fetch_remote_versions_async(&self, sdk: &Sdk, limit: u32) -> Result<RemoteVersionResult> {
+    pub async fn fetch_remote_versions_async(&self, sdk: &SdkId, limit: u32) -> Result<RemoteVersionResult> {
         let sdk_conf = self.config.find_sdk_ok(sdk)?;
         let client = build_reqwest_client(&self.config.network)?;
         let sdk_name = sdk.to_string();
@@ -228,8 +229,8 @@ impl SdkManager {
         };
 
         // ── 专属路径：Java 多供应商合并列表 / Tomcat Apache 归档多请求 ──
-        let (entries, source_display_url) = match sdk {
-            Sdk::Built(BuiltinSdk::Java) => {
+        let (entries, source_display_url) = match sdk.dedicated() {
+            Some(DedicatedSdk::Java) => {
                 // 主源 + 配置备源都失败时内部告警并退回默认 LTS 列表，不阻断整条列表
                 let majors = fetch_java_list_majors(
                     &client,
@@ -243,7 +244,7 @@ impl SdkManager {
                 let items = list_java_versions(&client, &self.config.network, ttl, self.sink.clone(), &majors).await?;
                 (items, version_url)
             }
-            Sdk::Built(BuiltinSdk::Tomcat) => {
+            Some(DedicatedSdk::Tomcat) => {
                 if version_url.is_empty() {
                     pb.finish_and_clear();
                     bail!("tomcat has no version_url configured, cannot list remote versions");
