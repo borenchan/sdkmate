@@ -256,13 +256,15 @@ jobs:
       - name: Translate changelog to Chinese
         run: python3 .github/scripts/translate_changelog_zh.py changelog.md changelog.zh.md
 
-      # 拼双语 body：英文正文 + 折叠的简体中文版；无中文版则直接用英文
+      # 拼双语 body：顶部两个语言 tab（details 同名互斥，默认展开英文），
+      # 切换语言时另一侧自动收起、只显示当前语言；无中文版则直接用英文
       - name: Compose release body
         run: |
           if [ -s changelog.zh.md ]; then
             {
+              printf '<details open name="lang">\n<summary>🇬🇧 English</summary>\n\n'
               cat changelog.md
-              printf '\n---\n\n<details>\n<summary>🇨🇳 简体中文</summary>\n\n'
+              printf '\n</details>\n\n<details name="lang">\n<summary>🇨🇳 简体中文</summary>\n\n'
               cat changelog.zh.md
               printf '\n</details>\n'
             } > release_body.md

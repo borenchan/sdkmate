@@ -33,6 +33,7 @@ HEADINGS = {
     "Build": "构建",
     "Chore": "杂项",
     "Other": "其他",
+    "Contributors": "贡献者",
 }
 
 # 条目行外壳：- {desc} — [`sha`](commit 链接)，只把 desc 送翻译
@@ -90,11 +91,18 @@ def main():
         lines = f.read().splitlines()
 
     # 单遍扫描：每行归为 标题/条目/普通行 三类；条目行抽出（占位描述, sha, 链接, 占位池）
-    # Contributors（### 🙌 起）与末尾 Full Changelog 链接不翻，避免与英文区重复
-    rendered, items = [], []
+    # Contributors（### 🙌 起）与末尾 Full Changelog 链接不送翻译，原样附在中文版末尾，
+    # 让两个语言 tab 各自内容完整
+    rendered, items, tail = [], [], []
+    in_tail = False
     for line in lines:
-        if line.startswith("### \U0001f64c") or line.startswith("**Full Changelog**"):
-            break
+        if not in_tail and (
+            line.startswith("### \U0001f64c") or line.startswith("**Full Changelog**")
+        ):
+            in_tail = True
+        if in_tail:
+            tail.append(line)
+            continue
         m = ITEM_RE.match(line)
         if m:
             pool = []
@@ -125,6 +133,9 @@ def main():
                 f.write("- {} — [`{}`]({})\n".format(restore(translated[payload], pool), sha, url))
             else:
                 f.write(payload + "\n")
+        # 贡献者与 Full Changelog 原样追加（仅贡献者标题查表换中文）
+        for line in tail:
+            f.write((translate_heading(line) if line.startswith("#") else line) + "\n")
     print("Chinese changelog written: " + OUT_PATH)
 
 
