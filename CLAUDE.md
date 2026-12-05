@@ -45,6 +45,16 @@ cargo clippy --workspace --all-targets --all-features  # 展示不阻塞，新�
 
 首次构建的原生依赖（Linux GUI 库 / macOS cmake / 运行时 ca-certificates）见 [docs/development.md](docs/development.md)。
 
+**release 构建很慢，别拿它做日常验证**：`[profile.release]` 是 `lto = true` + `codegen-units = 1`，单次构建加链接约 3–5 分钟。日常验证用 dev 构建，只有产出交付二进制时才用 `--release`；只构建改动涉及的包——同时 `-p sdkm-cli -p sdkm-gui` 会让两个二进制各做一次 fat-LTO 链接，耗时翻倍。
+
+**执行构建命令时不要缓冲输出**：`cargo build ... | Select-Object -Last N` 或 `| Out-String` 会等到进程结束才吐字，中途看起来像卡死。用流式过滤：
+
+```powershell
+cargo build --release -p sdkm-cli 2>&1 | Select-String -Pattern 'Compiling sdkm|Linking|error|Finished'
+```
+
+**工具链固定**：`rust-toolchain.toml` 锁 1.98 并强制 rustfmt/clippy，不要改 `channel`。
+
 ## 工作区架构
 
 四成员 Cargo **virtual workspace**（根目录无包；`default-members = ["crates/sdkm-cli"]`，裸 `cargo build` 只构建 CLI，不连带 GUI）：
@@ -118,6 +128,8 @@ bin_dir = "bin"
 - 无自定义错误类型，不使用 thiserror（`BugReport` 标记类型除外——用于 CLI 层检测不可由用户解决的错误）
 - **输出分层**：sdkm-core 零打印，过程消息经 `SdkManager.sink`（`sdkm_core::report` 事件契约）发前端；cli 直接输出用 `crate::{info!, success!, warning!, error!, detail!}` 宏（定义在 `cli/src/macros.rs`，渲染在 `cli/src/terminal.rs`，crossterm 彩色，不是 `log` crate）
 - CLI 错误：用 `error!` 宏打印；debug 构建额外显示 backtrace；检测 `BugReport` 标记时提示 GitHub issue URL；失败时 `process::exit(1)`
+- **新增/改动的生产代码禁用 `unwrap()` / `expect()`**（测试与 `#[cfg(test)]` 除外；遗留点按模块逐步清理）：一律 `Result` + `?` / `.context()`；只有已由上文断言过的不可能分支才可用，且需就近注释说明
+- **新增/改动的生产代码禁用 `unsafe`**：确无安全替代时，必须在紧邻注释里写清「为什么这样做是安全的」
 
 ## CLI 命令结构
 
