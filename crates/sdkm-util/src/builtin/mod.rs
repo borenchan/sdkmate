@@ -36,7 +36,7 @@ use std::fmt::{self, Display, Formatter};
 /// 需要手写专属代码路径的内置 SDK。
 ///
 /// 判据是“是否需要专属版本发现/下载/编排逻辑”，不是“是否内置”。
-/// 其余内置 SDK 与用户自定义 SDK 都走通用引擎。
+/// 其余内置 SDK 与用户自定义 SDK 都走通用流程。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DedicatedSdk {
     /// Java development kit（双步版本查询 + 多供应商）
@@ -80,7 +80,7 @@ impl Display for DedicatedSdk {
 pub struct SdkSeed {
     /// SDK 名（config.toml 中的唯一标识，同时用于 is_builtin_sdk 保护）
     pub name: &'static str,
-    /// 是否需要手写专属代码路径；None = 全走通用引擎
+    /// 是否需要手写专属代码路径；None = 全走通用流程
     pub dedicated: Option<DedicatedSdk>,
     /// 版本发现主源 URL（空串 = 无远程版本发现，仅精确版本安装）
     pub version_url: &'static str,

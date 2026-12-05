@@ -17,7 +17,7 @@ use crate::version::ResolvedVersion;
 
 /// 按 SDK 构建下载 URL(模板渲染或使用直链)
 ///
-/// `sdk_conf` 供通用引擎分支读取用户配置的 os_style/arch_style；未配置时保持
+/// `sdk_conf` 供通用模板分支读取用户配置的 os_style/arch_style；未配置时保持
 /// Default 风格的历史行为。
 pub fn build_download_url(
     sdk: &SdkId,
@@ -86,7 +86,7 @@ pub fn build_download_url(
             }
             r.render(template)
         }
-        // 通用引擎分支：未手写专属路径的 SDK（含自定义 SDK 与 helm/terraform 等模板型内置）。
+        // 通用模板分支：未手写专属路径的 SDK（含自定义 SDK 与 helm/terraform 等模板型内置）。
         // os/arch 风格可由 config 配置（如 helm/terraform 的 amd64 命名配 arch_style="go"），
         // 未配置时保持 Default 风格的历史行为。
         _ => {

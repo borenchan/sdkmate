@@ -175,7 +175,7 @@ impl SdkManager {
         let download_url = plan.primary_url;
         let mut candidates = self.config.network.download_candidates(&download_url);
 
-        // 备源已由下载引擎渲染；主备同资产时合并候选，异形态时保留独立备源组。
+        // 备源已由下载规划器渲染；主备同资产时合并候选，异形态时保留独立备源组。
         let fallback_raw = plan.fallback_url;
 
         // 主备指向同一资产（文件名一致）时合并候选：探测选最快 + 跨源断点续传；
