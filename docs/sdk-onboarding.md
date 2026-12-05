@@ -124,9 +124,9 @@ pub static SEEDS: &[&SdkSeed] = &[
 
 > 资产前缀默认是 **SDK 名**而不是主命令名——GH 资产普遍以项目名命名（`ripgrep-*` 里的主命令却是 `rg`），只有资产前缀与项目名都不同才需要 `gh_prefixed`。这也避免了"资产名对不上、安装时才失败"的隐蔽错误。
 
-### 版本发现与下载引擎（进阶）
+### 版本发现与下载规划（进阶）
 
-上面三种形态都由通用引擎覆盖，只有需要手写解析/编排逻辑的内置 SDK 才进入专属路径。两种能力分开扩展：
+上面三种形态都由通用解析覆盖，只有需要手写解析/编排逻辑的内置 SDK 才进入专属路径。两种能力分开扩展：
 
 **版本发现 `VersionDiscovery`**（`crates/sdkm-core/src/version/discovery.rs`）
 
@@ -134,12 +134,12 @@ pub static SEEDS: &[&SdkSeed] = &[
 - `get_version_discovery()` 是唯一分发点：有标记的走对应 `VersionDiscovery` 实现；无标记的（包括所有自定义 SDK）统一交给 `ConfigBasedDiscovery`，按 JSON 形状自动识别扁平字符串数组、`{version: ...}` 对象数组、GitHub Releases 数组（用 `asset_prefix` 选当前平台资产）。
 - 新增专属发现：加 `DedicatedSdk` 变体 → 实现 `VersionDiscovery` → 在 `get_version_discovery()` 加分支 → 补解析单测。需要多次请求或非 JSON 数据（Java、Tomcat 这类）还要在 `install::resolve_install_version_async` 与 `list` 侧提前分流，不能只靠 `parse_version_data`。
 
-**下载引擎 `DownloadEngine`**（`crates/sdkm-core/src/install/download_engine.rs`）
+**下载规划器 `DownloadPlanner`**（`crates/sdkm-core/src/install/download_planner.rs`）
 
-- 引擎只产出 `DownloadPlan`（主源 + 可选备源），不负责网络请求；选择依据是运行时数据而非 SDK 名字：版本条目已有资产直链 → `DirectDownloadEngine`；配置/种子有 `download_url` 模板 → `TemplateDownloadEngine`；两者皆无 → `UnavailableDownloadEngine`，按本地 switch-only 明确报错。
+- 规划器只产出 `DownloadPlan`（主源 + 可选备源），不负责网络请求；选择依据是运行时数据而非 SDK 名字：版本条目已有资产直链 → `DirectDownloadPlanner`；配置/种子有 `download_url` 模板 → `TemplateDownloadPlanner`；两者皆无 → `UnavailableDownloadPlanner`，按本地 switch-only 明确报错。
 - 模板渲染与占位符仍在 `install/download_url.rs`；主备源都渲染成最终 URL 后，才交给下载器的候选探测/续传逻辑。`download_fallback_url = ""` 表示显式关闭备源，不会被种子默认值回填。
-- 普通镜像或新下载源不需要写引擎：只加种子的 `download_url` / `download_fallback_url`。只有出现新的"从哪里拿直链"策略时才实现 `DownloadEngine` 并在 `select_download_engine()` 中按运行时数据选择，不要在引擎内按 SDK 名硬编码。
-- 自定义 SDK 不能注入 Rust 级 parser/engine，只能使用上述三种 JSON 形状 + URL 模板；专属路径只对内置种子开放。
+- 普通镜像或新下载源不需要写规划器：只加种子的 `download_url` / `download_fallback_url`。只有出现新的"从哪里拿直链"策略时才实现 `DownloadPlanner` 并在 `select_download_planner()` 中按运行时数据选择，不要在规划器内按 SDK 名硬编码。
+- 自定义 SDK 不能注入 Rust 级 parser/planner，只能使用上述三种 JSON 形状 + URL 模板；专属路径只对内置种子开放。
 
 ### 完成后要验证
 

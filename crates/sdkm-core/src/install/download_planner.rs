@@ -1,9 +1,10 @@
-//! 下载引擎：把“已解析版本”映射为可执行的下载计划。
+//! 下载规划器：把“已解析版本”映射为可执行的下载计划。
 //!
-//! 版本发现负责回答“有哪些版本”，下载引擎负责回答“这个版本从哪里下载”。
-//! 引擎由运行时数据选择，而不是由 SDK 名字硬编码：
-//! - 版本源已产出资产直链（GitHub Releases、Flutter 归档等）→ 直链引擎
-//! - 配置/种子提供下载模板（镜像站、官方 CDN 等）→ 模板引擎
+//! 版本发现负责回答“有哪些版本”，下载规划器负责回答“这个版本从哪里下载”。
+//! 规划器只决定主源/备源的最终 URL，不执行网络请求。选择依据是运行时数据，
+//! 而不是 SDK 名字：
+//! - 版本源已产出资产直链（GitHub Releases、Flutter 归档等）→ 直链规划
+//! - 配置/种子提供下载模板（镜像站、官方 CDN 等）→ 模板规划
 //! - 两者皆无 → 本地 switch-only，明确报错
 
 use super::download_url::build_download_url;
@@ -27,26 +28,26 @@ pub struct DownloadPlan {
     pub fallback_url: Option<String>,
 }
 
-/// 下载引擎：只负责产出下载计划，不执行网络请求。
-pub trait DownloadEngine: Send + Sync {
+/// 下载规划器：只负责产出下载计划，不执行网络请求。
+pub trait DownloadPlanner: Send + Sync {
     fn plan(&self, ctx: &DownloadContext<'_>) -> Result<DownloadPlan>;
 }
 
-/// 按运行时数据选择引擎；同一引擎可服务内置与自定义 SDK。
-pub fn select_download_engine(sdk_config: &SdkConfig, resolved: &ResolvedVersion) -> Box<dyn DownloadEngine> {
+/// 按运行时数据选择规划器；同一规划器可服务内置与自定义 SDK。
+pub fn select_download_planner(sdk_config: &SdkConfig, resolved: &ResolvedVersion) -> Box<dyn DownloadPlanner> {
     if non_empty(resolved.download_url.as_deref()) {
-        Box::new(DirectDownloadEngine)
+        Box::new(DirectDownloadPlanner)
     } else if non_empty(sdk_config.download_url.as_deref()) {
-        Box::new(TemplateDownloadEngine)
+        Box::new(TemplateDownloadPlanner)
     } else {
-        Box::new(UnavailableDownloadEngine)
+        Box::new(UnavailableDownloadPlanner)
     }
 }
 
 /// 版本发现已给出资产直链（如 GitHub Releases / Flutter 归档）。
-struct DirectDownloadEngine;
+struct DirectDownloadPlanner;
 
-impl DownloadEngine for DirectDownloadEngine {
+impl DownloadPlanner for DirectDownloadPlanner {
     fn plan(&self, ctx: &DownloadContext<'_>) -> Result<DownloadPlan> {
         let primary_url = ctx
             .resolved
@@ -62,9 +63,9 @@ impl DownloadEngine for DirectDownloadEngine {
 }
 
 /// 配置/种子提供 URL 模板（镜像站、官方 CDN 等）。
-struct TemplateDownloadEngine;
+struct TemplateDownloadPlanner;
 
-impl DownloadEngine for TemplateDownloadEngine {
+impl DownloadPlanner for TemplateDownloadPlanner {
     fn plan(&self, ctx: &DownloadContext<'_>) -> Result<DownloadPlan> {
         let template = ctx
             .sdk_config
@@ -80,9 +81,9 @@ impl DownloadEngine for TemplateDownloadEngine {
 }
 
 /// 无版本直链、无下载模板：本地 switch-only。
-struct UnavailableDownloadEngine;
+struct UnavailableDownloadPlanner;
 
-impl DownloadEngine for UnavailableDownloadEngine {
+impl DownloadPlanner for UnavailableDownloadPlanner {
     fn plan(&self, ctx: &DownloadContext<'_>) -> Result<DownloadPlan> {
         Err(unavailable_error(ctx))
     }
@@ -155,7 +156,7 @@ mod tests {
     }
 
     fn plan(sdk: &SdkId, config: &SdkConfig, resolved: &ResolvedVersion) -> DownloadPlan {
-        select_download_engine(config, resolved)
+        select_download_planner(config, resolved)
             .plan(&DownloadContext {
                 sdk,
                 sdk_config: config,
@@ -196,7 +197,7 @@ mod tests {
         let sdk = SdkId::new("local-only");
         let config = config("local-only", None, None);
         let resolved = resolved("1.2.3", None);
-        let error = select_download_engine(&config, &resolved)
+        let error = select_download_planner(&config, &resolved)
             .plan(&DownloadContext {
                 sdk: &sdk,
                 sdk_config: &config,

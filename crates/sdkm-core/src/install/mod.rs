@@ -1,4 +1,4 @@
-pub mod download_engine;
+pub mod download_planner;
 pub mod download_url;
 pub mod downloader;
 pub mod extractor;
@@ -20,7 +20,7 @@ use crate::version::{
     ResolvedVersion, VersionSource, get_version_discovery, resolve_java_version, resolve_sdk_version,
     resolve_tomcat_version,
 };
-use download_engine::{DownloadContext, select_download_engine};
+use download_planner::{DownloadContext, select_download_planner};
 use downloader::{build_download_client, build_reqwest_client, download_best};
 use extractor::{extract_archive, locate_bin_dir, normalize_extracted_dir, verify_extraction};
 impl SdkManager {
@@ -167,7 +167,7 @@ impl SdkManager {
             .info(format!("{} {} is not installed locally, proceeding...", sdk_name, full_version));
 
         // ── Phase 3: 构建下载 URL（主/备 + 候选源）────────────────
-        let plan = select_download_engine(sdk_conf, resolved).plan(&DownloadContext {
+        let plan = select_download_planner(sdk_conf, resolved).plan(&DownloadContext {
             sdk,
             sdk_config: sdk_conf,
             resolved,
