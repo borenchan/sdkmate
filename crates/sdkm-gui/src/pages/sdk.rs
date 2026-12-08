@@ -1,7 +1,7 @@
-//! SDK 管理页：搜索 + 筛选 + 公共 SDK 表格 + 右侧版本管理详情（切换/卸载/安装 + 进度）
+//! SDK 管理页：搜索 + 筛选 + 公共 SDK 表格 + 右侧版本管理详情（切换/卸载/导入 + 进度）
 //!
-//! SDK 行数据与概览页共用（app.sdk_rows）；操作走两段式安装：输入版本 → resolve
-//! （后台）→ fuzzy 内联确认 → install（后台，进度事件驱动进度条）；卸载内联确认条。
+//! SDK 行数据与概览页共用（app.sdk_rows）；安装走「安装新版本」tab 的远程列表
+//! （点列表行安装，元数据已解析，直接 install + 进度事件驱动进度条）；卸载内联确认条。
 
 use crate::app::GuiApp;
 use crate::components::{
@@ -42,12 +42,14 @@ const PAGE_SIZE: usize = 10;
 /// 远程版本每页条数
 const REMOTE_PAGE_SIZE: usize = 6;
 
+/// 导入确认弹窗当前选中的方式（弹窗局部状态，cell 共享；确认时读取）
+#[derive(Clone)]
+struct ImportModeCell(std::rc::Rc<std::cell::Cell<sdkm_core::import::ImportMode>>);
+
 /// SDK 管理页状态（SDK 行在 app.sdk_rows 共享；此处只管筛选/选中/详情交互）
 pub struct SdkPageState {
     /// 搜索框
     pub search: Entity<InputState>,
-    /// 安装版本输入框（弹窗用）
-    pub install_input: Entity<InputState>,
     pub keyword: String,
     pub filter: SdkFilter,
     /// 选中项（app.sdk_rows 全量索引）
@@ -64,8 +66,6 @@ pub struct SdkPageState {
     pub busy: bool,
     /// 手动刷新页面数据中（按钮显示 loading）
     pub refreshing: bool,
-    /// 网络解析中（只禁用安装入口，不禁用其他操作）
-    pub resolving: bool,
     /// 导入本地版本：目录选择中（禁用导入按钮，避免叠加系统弹窗）
     pub import_picking: bool,
     /// 导入本地版本：点击导入时锁定的 SDK 名（选择框期间切换选中不影响目标）
@@ -81,10 +81,8 @@ pub struct SdkPageState {
 impl SdkPageState {
     pub fn new(window: &mut Window, cx: &mut Context<GuiApp>, lang: &'static crate::i18n::Lang) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(lang.sdk.search_placeholder));
-        let install_input = cx.new(|cx| InputState::new(window, cx).placeholder(lang.sdk.version_input_placeholder));
         Self {
             search,
-            install_input,
             keyword: String::new(),
             filter: SdkFilter::All,
             selected: None,
@@ -94,7 +92,6 @@ impl SdkPageState {
             selected_size: None,
             busy: false,
             refreshing: false,
-            resolving: false,
             import_picking: false,
             import_sdk: None,
             page: 0,
@@ -312,7 +309,8 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
         .flex_col()
         .p(px(card_pad()))
         .gap_3()
-        .w(px(340.))
+        // 420px：版本行单行放得下「版本名 + 使用中/软链接徽标 + 切换/卸载」（340 会溢出）
+        .w(px(420.))
         .flex_shrink_0()
         .child(
             match state.selected.and_then(|i| app.sdk_rows.as_ref().and_then(|r| r.get(i))) {
@@ -640,36 +638,20 @@ fn sdk_detail(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyElemen
             }),
     );
 
-    // ── 底部操作行：安装新版本（可远程安装才有）+ 导入本地版本 ──
-    // 两种来源皆无的 SDK（switch-only）只能导入已有目录，安装入口按 core 统一口径隐藏
-    col = col.child(
-        h_flex()
-            .gap_2()
-            .when(it.can_install, |el| {
-                el.child(btn(
-                    "install-new",
-                    BtnVariant::Primary,
-                    BtnSize::Large,
-                    t.sdk.btn_install_version,
-                    Some(IconName::Download),
-                    app.sdk_page.busy || app.sdk_page.resolving,
-                    app.sdk_page.resolving,
-                    cx.listener(open_install_dialog),
-                    cx,
-                ))
-            })
-            .child(btn(
-                "import-local",
-                BtnVariant::Outline,
-                BtnSize::Large,
-                t.sdk.btn_import_local,
-                Some(IconName::FolderDown),
-                app.sdk_page.busy || app.sdk_page.import_picking,
-                app.sdk_page.import_picking,
-                cx.listener(open_import_pick),
-                cx,
-            )),
-    );
+    // ── 底部操作行：导入本地版本（唯一主入口，Primary 突出）──
+    // 手输版本弹窗已移除（2026-12-08 用户裁定）：安装统一走「安装新版本」tab 的远程列表，
+    // 用户先看得到可装版本再点安装，不再盲输版本号
+    col = col.child(h_flex().gap_2().child(btn(
+        "import-local",
+        BtnVariant::Primary,
+        BtnSize::Large,
+        t.sdk.btn_import_local,
+        Some(IconName::FolderDown),
+        app.sdk_page.busy || app.sdk_page.import_picking,
+        app.sdk_page.import_picking,
+        cx.listener(open_import_pick),
+        cx,
+    )));
 
     col.into_any_element()
 }
@@ -748,11 +730,15 @@ fn version_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyElem
         return empty_state(IconName::PackageOpen, t.sdk.local_empty, desc, cx).into_any_element();
     }
 
-    let rows = it.versions.iter().enumerate().fold(v_flex().gap_1(), |acc, (i, ver)| {
+    let rows = it.versions.iter().enumerate().fold(v_flex().gap_1(), |acc, (i, item)| {
+        let ver = &item.version;
         let active = it.current.as_deref() == Some(ver.as_str());
+        let broken = item.is_broken;
+        let is_link = item.link_target.is_some();
         // 拷贝值进 listener（listener 要求 'static；两个按钮各自持有一份）
         let (sw_name, sw_ver) = (it.name.clone(), ver.clone());
         let (un_name, un_ver) = (it.name.clone(), ver.clone());
+        let link_tip = item.link_target.clone().unwrap_or_default();
         acc.child(
             h_flex()
                 .id(ElementId::NamedInteger("ver-row".into(), i as u64))
@@ -765,7 +751,7 @@ fn version_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyElem
                 .border_color(theme.border)
                 .hover(|s| s.bg(theme.muted))
                 .child(
-                    // 版本名可收缩截断：超长自定义版本名不把操作按钮挤出容器
+                    // 版本名可收缩截断：超长自定义版本名优先让位给徽标与按钮
                     div()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
@@ -774,10 +760,65 @@ fn version_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyElem
                         .truncate()
                         .child(ver.clone()),
                 )
-                .when(active, |el| el.child(pill(t.sdk.active_badge, tks.success_bg, tks.success_fg)))
+                .when(active, |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .child(pill(t.sdk.active_badge, tks.success_bg, tks.success_fg)),
+                    )
+                })
+                // Link 导入徽标：🔗 图标 + 描边样式（与「使用中」实心填充区分）；
+                // 软链接 = 主题色描边，已失效 = 红描边 + 断链图标；tooltip 显示外部目录路径，
+                // 图标可点击打开外部目录（断链目标已不存在，不给点击）
+                .when(is_link, |el| {
+                    let (label, icon, fg) = if broken {
+                        (t.sdk.link_broken_badge, IconName::Link2Off, tks.danger_fg)
+                    } else {
+                        (t.sdk.link_badge, IconName::Link, tks.primary_soft_fg)
+                    };
+                    let tip_path = link_tip.clone();
+                    let open_target = link_tip.clone();
+                    let icon_el = div()
+                        .id(ElementId::NamedInteger("ver-link-open".into(), i as u64))
+                        .when(!broken, |el| {
+                            let open_target = open_target.clone();
+                            el.cursor_pointer().on_click(cx.listener(move |app, _, _, cx| {
+                                app.dispatch(
+                                    TaskId::OpenFile {
+                                        path: open_target.clone(),
+                                    },
+                                    cx,
+                                );
+                            }))
+                        })
+                        .child(Icon::new(icon).with_size(px(11.)).text_color(fg));
+                    el.child(
+                        div()
+                            .id(ElementId::NamedInteger("ver-link-badge".into(), i as u64))
+                            .flex_shrink_0()
+                            .tooltip(move |window, cx| Tooltip::new(tip_path.clone()).build(window, cx))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(fg.opacity(0.45))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .child(icon_el)
+                                    .child(label.to_string()),
+                            ),
+                    )
+                })
                 .child(
+                    // 操作按钮靠右（统一叫「卸载」，链接版本的确认文案说明只删链接）
                     h_flex()
                         .ml_auto()
+                        .flex_shrink_0()
                         .gap_1p5()
                         .child(btn(
                             ElementId::NamedInteger("ver-switch".into(), i as u64),
@@ -785,7 +826,7 @@ fn version_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyElem
                             BtnSize::Small,
                             t.sdk.btn_switch,
                             None,
-                            app.sdk_page.busy || active,
+                            app.sdk_page.busy || active || broken,
                             false,
                             cx.listener(move |app, _, _, cx| {
                                 app.dispatch(
@@ -807,7 +848,15 @@ fn version_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyElem
                             app.sdk_page.busy || active,
                             false,
                             cx.listener(move |app, _, window, cx| {
-                                open_uninstall_confirm(app, window, cx, un_name.clone(), un_ver.clone());
+                                open_uninstall_confirm(
+                                    app,
+                                    window,
+                                    cx,
+                                    un_name.clone(),
+                                    un_ver.clone(),
+                                    is_link,
+                                    broken,
+                                );
                             }),
                             cx,
                         )),
@@ -906,8 +955,8 @@ fn remote_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyEleme
                             BtnSize::Small,
                             t.sdk.btn_confirm_install,
                             None,
-                            app.sdk_page.busy || app.sdk_page.resolving,
-                            app.sdk_page.resolving,
+                            app.sdk_page.busy,
+                            false,
                             cx.listener(move |app, _, window, cx| {
                                 let title =
                                     format!("{} {name} {}", app.lang.sdk.install_running, resolved.full_version);
@@ -949,73 +998,27 @@ fn remote_rows(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyEleme
     body.into_any_element()
 }
 
-/// 顶部/底部安装按钮：弹安装输入 Dialog，确认后直接派发解析任务
-///
-/// 注意：AlertDialog 由 WindowState 的独立根层渲染，不在 GuiApp 的 action
-/// 冒泡链上，因此不能像普通子视图那样 `dispatch_action`；这里通过实体直接派发。
-fn open_install_dialog(app: &mut GuiApp, _: &ClickEvent, window: &mut Window, cx: &mut Context<GuiApp>) {
-    let t = app.lang;
-    // 清空上次输入
-    app.sdk_page.install_input.update(cx, |state, cx| {
-        state.set_value("", window, cx);
-    });
-    let input = app.sdk_page.install_input.clone();
-    let view = cx.entity();
-    window.open_alert_dialog(cx, move |alert, _, _cx| {
-        let input = input.clone();
-        alert
-            .title(t.sdk.btn_install_version.to_string())
-            .content(move |content, _, _cx| {
-                content.child(
-                    v_flex()
-                        .gap_3()
-                        .p_1()
-                        .w_full()
-                        .child(div().text_sm().child(t.sdk.version_input_label.to_string()))
-                        .child(Input::new(&input)),
-                )
-            })
-            .confirm()
-            .ok_text(t.sdk.btn_confirm_install)
-            .cancel_text(t.common.btn_cancel)
-            .on_ok({
-                let view = view.clone();
-                move |_, _window, cx| {
-                    let view = view.clone();
-                    let mut dispatched = false;
-                    view.update(cx, |app, cx| {
-                        let version = app.sdk_page.install_input.read(cx).value().trim().to_string();
-                        if version.is_empty() {
-                            return;
-                        }
-                        let Some(name) = selected_sdk_name(app) else {
-                            return;
-                        };
-                        app.dispatch(TaskId::SdkInstallResolve { name, version }, cx);
-                        dispatched = true;
-                    });
-                    if !dispatched {
-                        // 没有可安装的输入/目标：保留弹窗，而不是静默关闭
-                        return false;
-                    }
-                    true
-                }
-            })
-    });
-}
-
-/// 卸载确认弹窗（统一居中弹窗；确认后开进度弹窗并派发卸载任务——删目录可能秒级）
+/// 卸载确认弹窗（统一居中弹窗；确认后开进度弹窗并派发卸载任务——删目录可能秒级）。
+/// 按钮/标题统一叫「卸载」（与 mise/vfox 一致）；链接版本仅描述文案说明只删链接、外部安装保留。
 fn open_uninstall_confirm(
     app: &mut GuiApp,
     window: &mut Window,
     cx: &mut Context<GuiApp>,
     name: String,
     version: String,
+    is_link: bool,
+    broken: bool,
 ) {
     let t = app.lang;
     let view = cx.entity();
     let title = format!("{}: {name} {version}", t.sdk.uninstall_confirm_title);
-    let desc = t.sdk.uninstall_confirm_desc;
+    let desc = if is_link && broken {
+        t.sdk.uninstall_broken_link_desc
+    } else if is_link {
+        t.sdk.uninstall_link_desc
+    } else {
+        t.sdk.uninstall_confirm_desc
+    };
     let ok_text = t.sdk.btn_uninstall;
     window.open_alert_dialog(cx, move |alert, _, _| {
         alert
@@ -1050,7 +1053,8 @@ fn open_uninstall_confirm(
                             if !app.sdk_page.busy {
                                 return;
                             }
-                            let title = format!("{} {d_name} {d_ver}", app.lang.sdk.uninstall_running);
+                            let running = app.lang.sdk.uninstall_running;
+                            let title = format!("{running} {d_name} {d_ver}");
                             let processing = app.lang.sdk.processing;
                             app.open_progress_dialog(title, processing, window, cx);
                         });
@@ -1077,7 +1081,8 @@ fn open_import_pick(app: &mut GuiApp, _: &ClickEvent, _window: &mut Window, cx: 
     );
 }
 
-/// 导入确认弹窗（源目录只读展示 + 版本名输入，预填源目录名；版本名唯一性由 core 校验）
+/// 导入确认弹窗（源目录只读展示 + 版本名输入 + 三方式单选；版本名唯一性由 core 校验）。
+/// 默认「链接」（零拷贝，mise/vfox 哲学）；顺序：链接 → 复制 → 移动；「移动」标红警示删源。
 pub(crate) fn open_import_confirm(app: &mut GuiApp, window: &mut Window, cx: &mut Context<GuiApp>, src_dir: String) {
     let t = app.lang;
     // 优先用点击导入时锁定的 SDK，缺失才回退当前选中
@@ -1093,20 +1098,25 @@ pub(crate) fn open_import_confirm(app: &mut GuiApp, window: &mut Window, cx: &mu
         .unwrap_or_default();
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(t.sdk.import_version_ph));
     input.update(cx, |s, cx| s.set_value(preset, window, cx));
+    // 方式选择：弹窗局部共享 cell（content 闭包渲染选中态，on_ok 读取），
+    // 默认 Link（零拷贝，mise/vfox 哲学；与 CLI 默认一致）
+    let mode_cell = ImportModeCell(std::rc::Rc::new(std::cell::Cell::new(sdkm_core::import::ImportMode::Link)));
 
     let view = cx.entity();
     let title = format!("{} · {name}", t.sdk.btn_import_local);
-    let desc = t.sdk.import_confirm_desc;
     let ok_text = t.sdk.btn_confirm_import;
     window.open_alert_dialog(cx, move |alert, _, _| {
         let content_input = input.clone();
         let onok_input = input.clone();
+        let content_mode = mode_cell.clone();
+        let onok_mode = mode_cell.clone();
         alert
             .width(px(560.))
             .title(title.clone())
             .content({
                 let src_dir = src_dir.clone();
-                move |content, _, _| {
+                move |content, _, cx| {
+                    let selected = content_mode.0.get();
                     content.child(
                         v_flex()
                             .gap_3()
@@ -1131,7 +1141,52 @@ pub(crate) fn open_import_confirm(app: &mut GuiApp, window: &mut Window, cx: &mu
                                     ),
                             )
                             .child(form_field(t.sdk.import_version_label, Input::new(&content_input)))
-                            .child(div().text_xs().text_color(gpui_kit::rgb(0x64748b)).child(desc.to_string())),
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(t.sdk.import_mode_label.to_string()),
+                                    )
+                                    .child(import_mode_option(
+                                        "mode-link",
+                                        ImportModeOption {
+                                            mode: sdkm_core::import::ImportMode::Link,
+                                            selected,
+                                            label: t.sdk.import_mode_link,
+                                            desc: t.sdk.import_mode_link_desc,
+                                        },
+                                        false,
+                                        content_mode.clone(),
+                                        cx,
+                                    ))
+                                    .child(import_mode_option(
+                                        "mode-copy",
+                                        ImportModeOption {
+                                            mode: sdkm_core::import::ImportMode::Copy,
+                                            selected,
+                                            label: t.sdk.import_mode_copy,
+                                            desc: t.sdk.import_mode_copy_desc,
+                                        },
+                                        false,
+                                        content_mode.clone(),
+                                        cx,
+                                    ))
+                                    .child(import_mode_option(
+                                        "mode-move",
+                                        ImportModeOption {
+                                            mode: sdkm_core::import::ImportMode::Move,
+                                            selected,
+                                            label: t.sdk.import_mode_move,
+                                            desc: t.sdk.import_mode_move_desc,
+                                        },
+                                        true,
+                                        content_mode.clone(),
+                                        cx,
+                                    )),
+                            ),
                     )
                 }
             })
@@ -1147,6 +1202,7 @@ pub(crate) fn open_import_confirm(app: &mut GuiApp, window: &mut Window, cx: &mu
                     if version.is_empty() {
                         return false;
                     }
+                    let mode = onok_mode.0.get();
                     // 选择框打开期间可能已发起别的操作：派发前复查，忙碌则提示并保留弹窗
                     if view.read(cx).sdk_page.busy {
                         let hint = view.read(cx).lang.common.busy_hint;
@@ -1159,6 +1215,7 @@ pub(crate) fn open_import_confirm(app: &mut GuiApp, window: &mut Window, cx: &mu
                                 name: name.clone(),
                                 version: version.clone(),
                                 src_dir: src_dir.clone(),
+                                mode,
                             },
                             cx,
                         );
@@ -1256,6 +1313,108 @@ fn form_field(label: &str, control: Input) -> impl IntoElement {
         .gap_1()
         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.to_string()))
         .child(control)
+}
+
+/// 导入方式单选项的展示数据（mode = 本项方式；selected = 当前选中方式）
+struct ImportModeOption {
+    mode: sdkm_core::import::ImportMode,
+    selected: sdkm_core::import::ImportMode,
+    label: &'static str,
+    desc: &'static str,
+}
+
+/// 导入方式单选项（点击选中 → 更新共享 cell 并触发弹窗重绘；danger = 移动模式警示色）
+fn import_mode_option(
+    id: &'static str,
+    opt: ImportModeOption,
+    danger: bool,
+    cell: ImportModeCell,
+    cx: &App,
+) -> impl IntoElement {
+    let ImportModeOption {
+        mode,
+        selected,
+        label,
+        desc,
+    } = opt;
+    let theme = cx.theme();
+    let tks = crate::theme::tokens(cx);
+    let is_selected = mode == selected;
+    let border = if is_selected { theme.primary } else { theme.border };
+    let dot_color = if is_selected {
+        theme.primary
+    } else {
+        theme.muted_foreground
+    };
+    let label_color = if danger { tks.danger_fg } else { theme.foreground };
+    let label = label.to_string();
+    let desc = desc.to_string();
+    // 破坏性选项的描述尾段（括号警示，如「（不可恢复）」）标红：
+    // StyledText 高亮按字节 Range 作用于同一文本流，折行由 whitespace_normal 统一处理
+    let warn_range = if danger {
+        desc.find(['（', '(']).map(|idx| idx..desc.len())
+    } else {
+        None
+    };
+    let warn_color = tks.danger_fg;
+    h_flex()
+        .id(id)
+        .items_start()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(border)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.muted))
+        .when(is_selected, |el| el.bg(tks.primary_soft_bg))
+        .on_click(move |_, window, _| {
+            cell.0.set(mode);
+            window.refresh();
+        })
+        .child(
+            // 单选圆点：选中实心主题色，未选空心灰
+            div()
+                .mt(px(3.))
+                .size(px(12.))
+                .rounded_full()
+                .border_2()
+                .border_color(dot_color)
+                .when(is_selected, |el| el.bg(theme.primary)),
+        )
+        .child(
+            v_flex()
+                .gap_0p5()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(label_color)
+                        .child(label),
+                )
+                .child(
+                    // 长描述在选项宽度内自动折行（gpui 文本默认 nowrap，须显式 whitespace_normal；
+                    // 文本列须 flex_1 + min_w_0 占满剩余宽度，否则按内容固有宽度撑破容器）
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .whitespace_normal()
+                        .text_color(theme.muted_foreground)
+                        .child(StyledText::new(desc).with_highlights(warn_range.into_iter().map(|range| {
+                            (
+                                range,
+                                HighlightStyle {
+                                    color: Some(warn_color),
+                                    font_weight: Some(FontWeight::SEMIBOLD),
+                                    ..Default::default()
+                                },
+                            )
+                        }))),
+                ),
+        )
 }
 
 /// 空字符串转 None（表单可选项）

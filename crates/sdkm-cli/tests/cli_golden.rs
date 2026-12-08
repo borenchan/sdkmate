@@ -381,3 +381,132 @@ fn logging_disabled_by_env() {
     assert_eq!(out.status.code(), Some(0));
     assert!(!fx.root.join("logs").exists(), "off must not create logs dir");
 }
+
+/// import 默认 Link：store 槽位是链接（不复制），list 标注 linked → 外部路径
+#[test]
+fn import_default_link_and_list_marker() {
+    let fx = Sandbox::new("imp_link");
+    let external = fx.root.join("external-jdk");
+    fs::create_dir_all(external.join("bin")).unwrap();
+    fs::write(external.join("bin/java.exe"), b"stub").unwrap();
+    let ext_str = external.to_string_lossy().into_owned();
+
+    let out = run_in(&fx, &["import", "java", "ext-1", &ext_str], &[]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", plain(&fx, &out.stderr));
+    let text = plain(&fx, &out.stdout);
+    assert!(text.contains("(linking)"), "默认模式应为 link: {text:?}");
+    assert!(
+        text.contains("linked `java` version `ext-1`") && text.contains("uninstall removes only the link"),
+        "got: {text:?}"
+    );
+    // 槽位是链接（symlink 或 junction 回退）而非复制：外部改动透过槽位可见
+    let slot = fx.root.join("store/java/ext-1");
+    fs::write(external.join("bin/probe.txt"), b"probe").unwrap();
+    assert_eq!(fs::read(slot.join("bin/probe.txt")).unwrap(), b"probe");
+    assert!(external.join("bin/java.exe").exists());
+
+    let out = run_in(&fx, &["list", "java"], &[]);
+    let text = plain(&fx, &out.stdout);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text.contains("ext-1") && text.contains("(linked →"), "got: {text:?}");
+}
+
+/// link/ln 是 import 的纯别名（语法一致）；缺省版本取目录名；`sdk@version` 写法一律拒绝
+#[test]
+fn import_link_alias_plain_syntax() {
+    let fx = Sandbox::new("ln_alias");
+    let external = fx.root.join("brew-jdk");
+    fs::create_dir_all(&external).unwrap();
+    let ext_str = external.to_string_lossy().into_owned();
+
+    let out = run_in(&fx, &["link", "java", "brew", &ext_str], &[]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", plain(&fx, &out.stderr));
+    assert!(plain(&fx, &out.stdout).contains("linked `java` version `brew`"));
+    assert!(fx.root.join("store/java/brew").symlink_metadata().is_ok());
+
+    // ln 别名；缺省版本取源目录名 brew-jdk
+    let out = run_in(&fx, &["ln", "java", &ext_str], &[]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", plain(&fx, &out.stderr));
+    assert!(fx.root.join("store/java/brew-jdk").symlink_metadata().is_ok());
+
+    // `@version` 写法已废弃（2026-12-09 裁定）：import 与 link 别名下都拒绝
+    let out = run_in(&fx, &["import", "java@dup", &ext_str], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        plain(&fx, &out.stderr),
+        "🦀  `java@dup`: SDK name must not contain '@'; pass the version as the separate VERSION argument (`sdkm import <SDK> [VERSION] <PATH>`)\n"
+    );
+    assert!(out.stdout.is_empty());
+
+    let out = run_in(&fx, &["link", "java@dup", &ext_str], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        plain(&fx, &out.stderr),
+        "🦀  `java@dup`: SDK name must not contain '@'; pass the version as the separate VERSION argument (`sdkm import <SDK> [VERSION] <PATH>`)\n"
+    );
+    assert!(out.stdout.is_empty());
+}
+
+/// import --copy 源保留 / --move -y 源移除；产物均落 store 实体目录
+#[test]
+fn import_copy_and_move_modes() {
+    let fx = Sandbox::new("imp_cm");
+    let src_copy = fx.root.join("src-copy");
+    fs::create_dir_all(&src_copy).unwrap();
+    fs::write(src_copy.join("marker.txt"), b"copy").unwrap();
+    let copy_str = src_copy.to_string_lossy().into_owned();
+    let out = run_in(&fx, &["import", "java", "cp-1", &copy_str, "--copy"], &[]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", plain(&fx, &out.stderr));
+    assert!(plain(&fx, &out.stdout).contains("imported `java` version `cp-1` to store (source kept)"));
+    assert!(src_copy.join("marker.txt").exists(), "copy 模式源必须保留");
+    assert_eq!(fs::read(fx.root.join("store/java/cp-1/marker.txt")).unwrap(), b"copy");
+
+    let src_move = fx.root.join("src-move");
+    fs::create_dir_all(&src_move).unwrap();
+    fs::write(src_move.join("marker.txt"), b"move").unwrap();
+    let move_str = src_move.to_string_lossy().into_owned();
+    let out = run_in(&fx, &["import", "java", "mv-1", &move_str, "--move", "-y"], &[]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", plain(&fx, &out.stderr));
+    assert!(plain(&fx, &out.stdout).contains("imported `java` version `mv-1` to store (source removed)"));
+    assert!(!src_move.exists(), "move 模式源必须移除");
+    assert_eq!(fs::read(fx.root.join("store/java/mv-1/marker.txt")).unwrap(), b"move");
+
+    // --copy 与 --move 互斥（clap 层拒绝，exit 2）
+    let out = run_in(&fx, &["import", "java", "x", &move_str, "--copy", "--move"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        plain(&fx, &out.stderr).contains("cannot be used with"),
+        "got: {}",
+        plain(&fx, &out.stderr)
+    );
+}
+
+/// import 版本名校验与目标占用：exit 1 + stderr 文案（字节级）+ stdout 空
+#[test]
+fn import_rejects_bad_version_and_duplicate() {
+    let fx = Sandbox::new("imp_err");
+    let external = fx.root.join("ext-jdk");
+    fs::create_dir_all(&external).unwrap();
+    let ext_str = external.to_string_lossy().into_owned();
+
+    let out = run_in(&fx, &["import", "java", "../evil", &ext_str], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        plain(&fx, &out.stderr),
+        "🦀  invalid version name `../evil`: must not contain path separators or start with '.'\n"
+    );
+    assert!(out.stdout.is_empty());
+
+    // 21.0.5 槽位已被 fixture 占用（普通目录也算占用）
+    let out = run_in(&fx, &["import", "java", "21.0.5", &ext_str], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let slot_path = fx.root.join("store").join("java").join("21.0.5");
+    let slot = norm(&fx, slot_path.to_string_lossy().as_bytes());
+    assert_eq!(
+        plain(&fx, &out.stderr),
+        format!(
+            "🦀  `java` version `21.0.5` already exists at `{slot}`; choose another version name or uninstall it first\n"
+        )
+    );
+    assert!(out.stdout.is_empty());
+}

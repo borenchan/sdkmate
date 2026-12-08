@@ -53,6 +53,12 @@ pub fn run_local_selector(sdk_name: &str, versions: &[SdkVersionItem]) -> Result
     let n = versions.len();
     let live: Arc<Mutex<Vec<Option<u64>>>> = Arc::new(Mutex::new(vec![None; n]));
     let dirs: Vec<PathBuf> = versions.iter().map(|v| v.sdk_dir.clone()).collect();
+    // Link 导入版本标记（size 列显示 linked (目标目录)/broken link 而非字节数——外部目录不计入占用）
+    let link_marks: Vec<Option<(bool, String)>> = versions
+        .iter()
+        .map(|v| v.link_target.as_ref().map(|t| (v.is_broken, t.display().to_string())))
+        .collect();
+    let has_links = link_marks.iter().any(|m| m.is_some());
     let live_bg = Arc::clone(&live);
     // panic=abort 下后台线程绝不能 panic：resolve/save 均无 unwrap，锁用容错取值
     let bg = thread::Builder::new()
@@ -79,6 +85,7 @@ pub fn run_local_selector(sdk_name: &str, versions: &[SdkVersionItem]) -> Result
         versions.iter().map(|_| true).collect(),  // local = always installed
         versions.iter().map(|_| false).collect(), // no "not installed" in local
         Some(live),
+        if has_links { Some(link_marks) } else { None },
     );
 
     // 等后台算完再退出：确保缓存落盘 + 数据完整（冷路径最多多等一次 walk，热路径瞬时）
@@ -119,6 +126,7 @@ pub fn run_remote_selector(
             .map(|i| i.install_status == InstallStatus::Installed || i.install_status == InstallStatus::Active)
             .collect(),
         items.iter().map(|i| i.install_status == InstallStatus::NotInstalled).collect(),
+        None,
         None,
     )
 }
@@ -675,6 +683,7 @@ fn run_selector_inner(
     is_installed: Vec<bool>,
     is_not_installed: Vec<bool>,
     live_sizes: Option<Arc<Mutex<Vec<Option<u64>>>>>,
+    link_marks: Option<Vec<Option<(bool, String)>>>,
 ) -> Result<SelectorAction> {
     let total = versions.len();
     let mut selected = find_default_selection(&is_active);
@@ -800,9 +809,18 @@ fn run_selector_inner(
 
                 // 版本列左对齐 pad 到 version_col_width；本地列表追加 size 列（live：算完显值，未算显 "…"）
                 let version_padded = pad_right(versions[i], version_col_width);
-                let text = match &live_sizes {
-                    Some(ls) => format!("{}{}  {}", status_col, version_padded, live_size_str(ls, i)),
-                    None => format!("{}{}", status_col, version_padded),
+                // Link 版本 size 列显示 linked (目标目录)/broken link（外部目录不计入 sdkm 占用）；
+                // 断链后缀用警告色（嵌套 SGR：行色 Reset 只重置前景，黄色保留到自身 reset）
+                let link_mark = link_marks.as_ref().and_then(|m| m.get(i)).and_then(|m| m.as_ref());
+                let text = match (&live_sizes, link_mark) {
+                    (_, Some((true, target))) => {
+                        format!("{}{}  \x1b[33m⚠️ broken link ({})\x1b[39m", status_col, version_padded, target)
+                    }
+                    (_, Some((false, target))) => {
+                        format!("{}{}  linked ({})", status_col, version_padded, target)
+                    }
+                    (Some(ls), None) => format!("{}{}  {}", status_col, version_padded, live_size_str(ls, i)),
+                    (None, None) => format!("{}{}", status_col, version_padded),
                 };
 
                 queue!(stdout, MoveTo(0, row), Clear(ClearType::CurrentLine))?;

@@ -11,6 +11,7 @@
 | [`sdkm init`](#sdkm-init) | — | 初始化 sdkm 运行环境 |
 | [`sdkm install`](#sdkm-install) | `i` | 从远程安装 SDK 版本 |
 | [`sdkm uninstall`](#sdkm-uninstall) | `rm`, `un` | 卸载本地已安装版本 |
+| [`sdkm import`](#sdkm-import) | `link`, `ln` | 导入本地已有的 SDK 版本目录（默认零拷贝软链；复制 / 移动可选） |
 | [`sdkm list`](#sdkm-list) | `ls`, `l` | 列出本地/远程版本（两层交互式 TUI） |
 | [`sdkm switch`](#sdkm-switch) | `s` | 切换到本地已安装版本（全局） |
 | [`sdkm use`](#sdkm-use) | — | 为当前项目 / 当前 shell 会话固定版本 |
@@ -95,6 +96,40 @@ sdkm uninstall java 21          # 模糊命中 21.x 后确认卸载
 sdkm rm node 18.20.4 -y         # 精确版本，跳过确认
 ```
 
+**链接版本的卸载语义**：链接方式（默认，或别名 `link`/`ln`）登记的版本在 store 里只是一个指向外部目录的软链接，`uninstall` 只删除链接本身（提示 `unlinked`），外部安装目录原样保留——与 mise/vfox 的 uninstall 同口径；外部目录已被移走/删除的失效链接（`broken link`）同样用 `uninstall` 清除记录。
+
+---
+
+## sdkm import
+
+把本地已有的 SDK 版本目录纳入 sdkm 管理（三种方式，默认链接）。**别名 `link` / `ln`**——纯别名，语法与 import 完全一致（`sdkm link python 310 <path>`）。SDK 必须已注册——自定义 SDK 先 `sdkm config add-sdk <name>`（见 [custom-sdk.md](./custom-sdk.md)）。
+
+```bash
+sdkm import <SDK> [VERSION] <PATH> [--copy | --move] [-y/--yes]
+```
+
+- `<SDK>`：SDK 名称（内置或已注册的自定义 SDK），纯名字——不支持 `sdk@version` 写法（与 mise/vfox 有意区分，版本走独立参数）。
+- `[VERSION]`：导入后的版本名，缺省取目录名。不能含路径分隔符或以 `.` 开头；store 中同名槽位已存在（含失效链接）时拒绝。
+- `<PATH>`：本地版本目录（版本根，如 JDK home），永远是最后一个位置参数——只给一个值时它是路径（版本名取目录名），给两个值时前一个是版本名。
+- **默认 = 链接（Link）**：不带 flag 即零拷贝引用外部安装（mise/vfox 哲学），没有 `--link` 选项——默认行为不需要显式写法。store 槽位放软链接指向源目录（Windows 无符号链接权限时自动回退 junction，无需管理员）。版本完整参与 `switch`/PATH/环境变量，但生命周期归外部：外部目录被删除/移走后显示 `broken link`（不可切换，可 `uninstall` 清除记录）；服务/注册表等系统级注册不接管。
+- `--copy`：**复制**。完整复制一份交给 sdkm 统一托管（`store/<sdk>/<version>/`），源目录保留不动。非破坏性，不确认。
+- `--move`：**移动**。交给 sdkm 统一托管后删除源目录（**不可恢复**），默认弹确认，`-y` 跳过。盘符根 / Windows 系统目录 / Program Files 等系统托管位置一律拒绝移动。
+- `--copy` / `--move` 二者互斥。
+
+示例：
+
+```bash
+sdkm import java D:\tools\jdk-21.0.8              # 默认链接，版本名 jdk-21.0.8
+sdkm link python 310 D:\tools\Python310           # 别名 link，语法与 import 一致
+sdkm ln node 20 /opt/node-v20                     # 别名 ln
+sdkm import java 21.0.8 D:\tools\jdk-21.0.8 --copy # 复制托管，指定版本名（顺序：SDK 版本 路径）
+sdkm import node D:\tools\node-v20.11.0 --move    # 移入 store 并删除源（先确认）
+sdkm import redis D:\redis-7.2                    # 零拷贝引用外部安装（服务/注册表不接管）
+sdkm import mytool C:\mytool-1.0 --move -y        # 脚本用，跳过确认
+```
+
+导入不改变目录内部布局：你选的目录就是版本根，`bin_dir` 不可见时只发软警告（可用 `sdkm config set sdk.<name>.bin_dir <相对路径>` 修正）。复制/移动按文件数显示进度，支持取消；失败只清理临时数据，源目录与既有版本不受影响。
+
 ---
 
 ## sdkm list
@@ -150,6 +185,8 @@ sdkm list python -r --limit 50 > versions.txt   # 非 TTY 取 50 条
 | `q` / `Ctrl+C` | 退出（远程/本地选择器退出后回到第一层 SDK 选择器） |
 
 列表项状态标记：`✅` 当前激活 / `📦` 已安装 / 空白 = 未安装。版本名后的 size 列在后台并行统计，冷启动时先显示 `…`，算完自动回填。
+
+链接导入的版本不统计外部占用，size 列显示 `linked (外部目录路径)`；断链显示黄色警告的 `⚠️ broken link (外部目录路径)`（非 TTY 列表断链整行 ⚠️ 警告色）。
 
 ---
 

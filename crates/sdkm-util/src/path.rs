@@ -106,6 +106,37 @@ pub fn format_bytes(bytes: u64) -> String {
     format!("{:.1} {}", size, UNITS[idx])
 }
 
+/// 目录是否为链接（symlink/junction）及其目标绝对路径；非链接/不存在返回 None。
+/// 用 symlink_metadata（不跟随）：断链也能识别；相对目标按链接所在目录解析成绝对路径。
+/// Link 导入版本判定（list/uninstall/switch/size）共用，口径统一在此。
+pub fn dir_link_target(path: &Path) -> Option<PathBuf> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let target = std::fs::read_link(path).ok()?;
+    if target.is_absolute() {
+        return Some(strip_verbatim(target));
+    }
+    let base = path.parent().unwrap_or(Path::new(""));
+    Some(strip_verbatim(base.join(target)))
+}
+
+/// 剥 Windows verbatim 前缀（canonicalize/read_link 产物），显示与比较用
+pub fn strip_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{}", rest));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 /// Generate a suggested sdkm deployment path based on the current platform.
 ///
 /// Windows: `C:\Users\<username>\sdkm\`

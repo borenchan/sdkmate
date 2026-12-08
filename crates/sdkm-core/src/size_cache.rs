@@ -6,7 +6,7 @@
 //! （缓存纯优化，读不到/写不进都不影响正确性，只是退化到现场计算）。
 
 use anyhow::Result;
-use sdkm_util::path::get_size_cache_path;
+use sdkm_util::path::{dir_link_target, get_size_cache_path};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -76,6 +76,10 @@ impl SizeCache {
 
     /// 取目录大小：命中返缓存值；未命中并行 walk 算 + 回写（dirty=true）
     pub fn resolve(&mut self, dir: &Path) -> u64 {
+        // Link 导入版本：外部目录不计入 sdkm 存储占用（jwalk 根路径会跟随链接，需显式挡）
+        if dir_link_target(dir).is_some() {
+            return 0;
+        }
         if let Some(bytes) = self.cached(dir) {
             return bytes;
         }
@@ -97,7 +101,8 @@ impl SizeCache {
     /// 清理指向不存在目录的孤儿条目（uninstall 后残留的失效 key，惰性自愈）
     pub fn prune(&mut self) {
         let before = self.map.0.len();
-        self.map.0.retain(|k, _| Path::new(k).exists());
+        // 断链槽位也算不存在（exists 跟随链接）：用 symlink_metadata 判定条目本身
+        self.map.0.retain(|k, _| std::fs::symlink_metadata(k).is_ok());
         if self.map.0.len() != before {
             self.dirty = true;
         }

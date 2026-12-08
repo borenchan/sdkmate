@@ -273,6 +273,13 @@ impl SdkManager {
         };
         let target = matched.full_version;
         let item = versions.into_iter().find(|v| v.sdk_version == target)?;
+        // 断链版本（外部目录已不存在）：降级全局并提示，不注入指向空路径的 PATH
+        if item.is_broken {
+            self.sink.error(format!(
+                "project config: `{name}` `{target}` is a broken link (external directory moved or removed), falls back to global"
+            ));
+            return None;
+        }
 
         // 拼项目层 PATH 条目：store 真实版本目录 + bin_dir（绕过全局 symlink）；
         // add_to_path=false 的 SDK（如 Tomcat）不注入主 bin，extra_paths 照搬 switch 的处理

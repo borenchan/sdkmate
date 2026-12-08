@@ -114,10 +114,12 @@ impl SdkManager {
     /// 模糊解析本地已装版本（与 switch/use 同源匹配）；未装/无匹配 → None
     fn resolve_installed(&self, sdk: &SdkId, input: &str) -> Option<String> {
         let versions = self.list_local_sdk_versions(sdk).ok()?;
-        if versions.is_empty() {
+        // 断链版本视为未安装（外部目录已不存在），与 env/use 的可用性口径一致
+        let usable: Vec<_> = versions.into_iter().filter(|v| !v.is_broken).collect();
+        if usable.is_empty() {
             return None;
         }
-        let version_strings: Vec<String> = versions.iter().map(|v| v.sdk_version.clone()).collect();
+        let version_strings: Vec<String> = usable.iter().map(|v| v.sdk_version.clone()).collect();
         match_installed_version(sdk, &version_strings, input)
             .ok()
             .map(|m| m.full_version)

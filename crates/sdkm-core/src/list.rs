@@ -8,7 +8,7 @@ use crate::version::{
 };
 use anyhow::{Result, bail};
 use sdkm_util::builtin::DedicatedSdk;
-use sdkm_util::path::get_installed_sdks_dir;
+use sdkm_util::path::{dir_link_target, get_installed_sdks_dir};
 use sdkm_util::sdk::SdkId;
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -23,16 +23,30 @@ pub struct SdkVersionItem {
     pub sdk_version: String,
     pub sdk_dir: PathBuf,
     pub is_active: bool,
+    /// Link 导入版本：store 槽位是指向外部目录的软链/junction（目标路径）；None = store 内真实目录
+    pub link_target: Option<PathBuf>,
+    /// Link 版本的外部目标已不存在（被移走/删除）：可列出、可卸载（只删链接），不可切换
+    pub is_broken: bool,
 }
 
 impl SdkVersionItem {
     pub fn new(sdk: SdkId, sdk_dir: PathBuf, is_active: bool) -> Self {
         let cow = sdk_dir.file_name().unwrap_or(OsStr::new("(empty dir)")).to_string_lossy();
+        // symlink_metadata 不跟随：软链/junction 槽位也能识别；断链 is_dir()=false → broken
+        let (link_target, is_broken) = match dir_link_target(&sdk_dir) {
+            Some(target) => {
+                let broken = !sdk_dir.is_dir();
+                (Some(target), broken)
+            }
+            None => (None, false),
+        };
         Self {
             sdk,
             sdk_version: cow.to_string(),
             sdk_dir,
             is_active,
+            link_target,
+            is_broken,
         }
     }
 }
@@ -145,8 +159,18 @@ impl SdkManager {
             .path()
             .read_dir()?
             .filter_map(|entry| entry.ok())
-            // 版本必为目录；隐藏条目（macOS Finder 生成的 .DS_Store 等）跳过
-            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.') && entry.path().is_dir())
+            // 版本必为目录或目录链接（Link 导入；断链也列出，供卸载清除记录）；
+            // 隐藏条目（macOS .DS_Store / 导入 staging 残留）与普通文件跳过
+            .filter(|entry| {
+                if entry.file_name().to_string_lossy().starts_with('.') {
+                    return false;
+                }
+                match entry.file_type() {
+                    Ok(ft) if ft.is_dir() => true,
+                    Ok(ft) if ft.is_symlink() => true,
+                    _ => entry.path().is_dir(),
+                }
+            })
             .map(|sdk_version| {
                 let sdk_version_dir = sdk_version.path();
                 let is_active = sdk_conf
