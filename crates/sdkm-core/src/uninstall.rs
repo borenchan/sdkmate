@@ -19,6 +19,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
+use tracing::{debug, info, instrument, warn};
 
 /// resolve_uninstall_target 的返回：目标版本 + 模糊命中 + active 状态与卸载后将切换到的版本
 /// （调用端据此组装确认文案；文案说什么归 core 数据，怎么展示归前端）
@@ -33,6 +34,7 @@ pub struct ResolvedUninstall {
 impl SdkManager {
     /// 卸载目标预检（只读）：解析目标版本 + active/其他版本状态，供调用端组装确认文案；
     /// 模糊与破坏性确认在调用端做（core 零 stdin）。执行段自行重算这些状态，不信任本结果
+    #[instrument(skip(self), err(Debug), fields(sdk = %sdk, version_input))]
     pub fn resolve_uninstall_target(&self, sdk: &SdkId, version_input: &str) -> Result<ResolvedUninstall> {
         let versions = self.list_local_sdk_versions(sdk)?;
         if versions.is_empty() {
@@ -76,6 +78,7 @@ impl SdkManager {
     /// - 当前激活版本且仅此一版：清理 symlink/PATH/env/current 后再删
     ///
     /// 破坏性确认归调用端（resolve_uninstall_target + 调用端确认后传入精确版本）
+    #[instrument(skip(self), err(Debug), fields(sdk = %sdk, version_input))]
     pub fn uninstall_sdk(&mut self, sdk: &SdkId, version_input: &str) -> Result<()> {
         let versions = self.list_local_sdk_versions(sdk)?;
         if versions.is_empty() {
@@ -95,6 +98,7 @@ impl SdkManager {
         ))?;
         let target_sdk_dir = target_item.sdk_dir.clone();
         let is_active = target_item.is_active;
+        info!(target = %target_version, active = is_active, path = %target_sdk_dir.display(), "uninstall target resolved");
 
         // active 时是否有其他已装版本（取第一个，不做"最新"计算）
         let other_version: Option<String> = if is_active {
@@ -138,6 +142,7 @@ impl SdkManager {
 
         // 删除目标版本目录（失败不中断：环境已清理/switch 已完成，残留目录仅占磁盘，告知用户手动处理）
         let removed = self.remove_version_dir(&target_sdk_dir)?;
+        debug!(removed, "version directory cleanup finished");
 
         // 清理空的 store/<sdk> 目录
         self.cleanup_empty_sdk_store_dir(sdk)?;
@@ -176,6 +181,7 @@ impl SdkManager {
         // 1. 删 symlink（尽力而为，remove_symlink 对不存在路径幂等返回 Ok；实删才报 removed）
         match remove_symlink(&sdk_symlink_dir) {
             Err(e) => {
+                warn!(path = %sdk_symlink_dir.display(), error = %e, "failed to remove symlink during uninstall");
                 self.sink
                     .warning(format!("failed to remove symlink `{}`: {}", sdk_symlink_dir.display(), e));
             }
@@ -189,6 +195,7 @@ impl SdkManager {
         let main_bin = sdk_symlink_dir.join(bin_dir.as_deref().unwrap_or(""));
         match self.env_operation.remove_sdk_path(&main_bin.to_string_lossy()) {
             Err(e) => {
+                warn!(path = %main_bin.display(), error = %e, "failed to remove main path during uninstall");
                 self.sink
                     .warning(format!("failed to remove main path `{}`: {}", main_bin.display(), e));
             }
@@ -198,6 +205,7 @@ impl SdkManager {
             let extra_bin = sdk_symlink_dir.join(extra);
             match self.env_operation.remove_sdk_path(&extra_bin.to_string_lossy()) {
                 Err(e) => {
+                    warn!(path = %extra_bin.display(), error = %e, "failed to remove extra path during uninstall");
                     self.sink
                         .warning(format!("failed to remove extra path `{}`: {}", extra_bin.display(), e));
                 }
@@ -209,6 +217,7 @@ impl SdkManager {
         for key in &env_keys {
             match self.env_operation.unset_sdk_env(key) {
                 Err(e) => {
+                    warn!(key, error = %e, "failed to unset env during uninstall");
                     self.sink.warning(format!("failed to unset env `{key}`: {e}"));
                 }
                 Ok(actions) => report_env_actions(self.sink.as_ref(), &actions),
@@ -222,6 +231,7 @@ impl SdkManager {
             sdk_conf_mut.current_version = None;
         }
         if let Err(e) = self.config.write_to_disk() {
+            warn!(error = %format!("{e:#}"), "failed to persist config after uninstall");
             self.sink.warning("failed to write config, rolling back...".to_string());
             let _ = rollback_config(&snapshot);
             bail!("failed to persist config after uninstall: {}", e);
@@ -241,10 +251,12 @@ impl SdkManager {
             match fs::remove_dir_all(dir) {
                 Ok(()) => return Ok(true),
                 Err(e) => {
-                    last_err = Some(e);
+                    // 非末次才记重试日志；末次失败由循环后统一记录，避免虚假 retrying + 重复 warn
                     if attempt < 2 {
+                        warn!(attempt = attempt + 1, path = %dir.display(), error = %e, "failed to remove version dir, retrying");
                         thread::sleep(Duration::from_millis(300));
                     }
+                    last_err = Some(e);
                 }
             }
         }
@@ -252,6 +264,7 @@ impl SdkManager {
             "failed to remove directory `{}` (may be locked by another process or antivirus)",
             dir.display()
         ));
+        warn!(path = %dir.display(), error = ?last_err.as_ref().map(|e| e.to_string()), "version directory removal failed");
         if let Some(e) = last_err {
             self.sink.detail(format!("reason: {e}"));
         }

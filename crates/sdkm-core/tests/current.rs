@@ -152,6 +152,7 @@ fn set_session(version: &str) {
 #[test]
 fn session_overrides_project_and_global() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -175,6 +176,7 @@ fn session_overrides_project_and_global() {
 #[test]
 fn project_pin_fuzzy_resolves_with_path() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -201,6 +203,7 @@ fn project_pin_fuzzy_resolves_with_path() {
 #[test]
 fn global_when_no_pins() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -220,6 +223,7 @@ fn global_when_no_pins() {
 #[test]
 fn stale_session_pin_suppresses_project() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -242,6 +246,7 @@ fn stale_session_pin_suppresses_project() {
 #[test]
 fn stale_project_pin_falls_back_to_global() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -262,6 +267,7 @@ fn stale_project_pin_falls_back_to_global() {
 #[test]
 fn none_when_nothing_effective() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -279,6 +285,7 @@ fn none_when_nothing_effective() {
 #[test]
 fn project_config_found_from_subdirectory() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),

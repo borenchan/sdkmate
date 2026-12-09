@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use tracing::debug;
 use xz_native::compat::read::XzDecoder;
 
 /// 解压下载的压缩包到指定目录，支持进度反馈
@@ -222,6 +223,7 @@ pub fn normalize_extracted_dir(extracted_dir: &Path, target_dir: &Path, bin_dir:
 
     if entries.len() == 1 && entries[0].path().is_dir() {
         let single_subdir = entries[0].path();
+        debug!(inner = %single_subdir.display(), "lifting single wrapper directory");
         move_dir(&single_subdir, target_dir)?;
         let _ = fs::remove_dir(extracted_dir);
     } else {
@@ -252,6 +254,8 @@ fn lift_single_inner_dir(target_dir: &Path) -> Result<()> {
     }
 
     let inner_dir = entries[0].path();
+
+    debug!(inner = %inner_dir.display(), "lifting double-wrapped inner directory");
 
     // 使用临时 staging 目录避免移动冲突：inner_dir 在 target_dir 内，
     // 不能直接 rename inner_dir → target_dir（target_dir 是 inner_dir 的父目录）
@@ -287,6 +291,8 @@ fn flatten_macos_bundle(target_dir: &Path, bin_dir: Option<&str>) -> Result<()> 
     if !home.join(dir).is_dir() {
         return Ok(()); // 非 bundle 形态（含正常包 bin 已在版本根），交给后续步骤/校验
     }
+
+    debug!(home = %home.display(), "flattening macOS bundle Contents/Home");
 
     // Home 子项（bin/lib/conf...）与 Contents 不同名，逐项提升安全
     let entries: Vec<fs::DirEntry> = fs::read_dir(&home)
@@ -365,6 +371,7 @@ pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
     }
 
     // 4. rename 失败（跨卷 / Windows 文件锁），回退到 copy + remove
+    debug!(src = %src.display(), dst = %dst.display(), "rename failed, falling back to copy+delete");
     copy_dir_recursive(src, dst)?;
     fs::remove_dir_all(src).context(format!("Failed to remove source after copy: {}", src.display()))?;
 

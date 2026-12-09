@@ -142,6 +142,7 @@ fn make_version_dir(env: &TestEnv, sdk: &str, ver: &str) -> PathBuf {
 #[test]
 fn use_session_version_four_shells() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -170,6 +171,7 @@ fn use_session_version_four_shells() {
 #[test]
 fn use_session_version_uninstalled_bails() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -189,6 +191,7 @@ fn use_session_version_uninstalled_bails() {
 #[test]
 fn env_script_with_project_pin() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -224,6 +227,7 @@ fn env_script_with_project_pin() {
 #[test]
 fn env_script_no_project_config() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -247,6 +251,7 @@ fn env_script_no_project_config() {
 #[test]
 fn env_script_cached_idempotent() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -276,6 +281,7 @@ fn env_script_cached_idempotent() {
 #[test]
 fn env_script_recomputes_when_session_var_set() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -363,6 +369,7 @@ impl Drop for PathEnvGuard {
 #[test]
 fn env_script_layered_priority_with_venv() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -432,6 +439,7 @@ fn env_script_layered_priority_with_venv() {
 #[test]
 fn hook_cache_cross_shell_miss() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -472,6 +480,7 @@ fn hook_cache_cross_shell_miss() {
 #[test]
 fn hook_cache_schema_mismatch_miss() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),

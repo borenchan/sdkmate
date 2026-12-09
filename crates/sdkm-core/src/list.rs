@@ -13,6 +13,7 @@ use sdkm_util::sdk::SdkId;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::str::FromStr;
+use tracing::{debug, instrument};
 
 // ─── 数据结构 ───────────────────────────────────────────────────
 
@@ -120,6 +121,7 @@ impl SdkManager {
                 dir: path,
             });
         }
+        debug!(sdks = rows.len(), "local overview rows collected");
         Ok(rows)
     }
 
@@ -139,7 +141,7 @@ impl SdkManager {
         let Some(sdk_dir) = sdk_dir else {
             return Ok(vec![]);
         };
-        Ok(sdk_dir
+        let items: Vec<SdkVersionItem> = sdk_dir
             .path()
             .read_dir()?
             .filter_map(|entry| entry.ok())
@@ -153,7 +155,9 @@ impl SdkManager {
                     .is_some_and(|current| current == sdk_version.file_name().to_string_lossy().as_ref());
                 SdkVersionItem::new(sdk.clone(), sdk_version_dir, is_active)
             })
-            .collect())
+            .collect();
+        debug!(sdk = %sdk, versions = items.len(), "local versions enumerated");
+        Ok(items)
     }
 
     /// 收集所有已注册 SDK 概览(config.sdks 全量 + store 安装状态 + current + 可否远程)
@@ -187,6 +191,7 @@ impl SdkManager {
     /// 复用 version 模块的 fetch_version_data + parse_version_data 管线。
     /// 缓存优先 + TTL,确保后续调用即时响应。
     /// 拉取远程版本列表（磁盘缓存/TTL 在内；runtime 由调用端持有，CLI 的 TUI 选择器同用此口）
+    #[instrument(skip(self), err(Debug), fields(sdk = %sdk, limit))]
     pub async fn fetch_remote_versions_async(&self, sdk: &SdkId, limit: u32) -> Result<RemoteVersionResult> {
         let sdk_conf = self.config.find_sdk_ok(sdk)?;
         let client = build_reqwest_client(&self.config.network)?;
@@ -322,6 +327,7 @@ impl SdkManager {
         } else {
             items
         };
+        debug!(returned = result_items.len(), total = total_count, "remote versions fetched");
 
         Ok(RemoteVersionResult {
             items: result_items,

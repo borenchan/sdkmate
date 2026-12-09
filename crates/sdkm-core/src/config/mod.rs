@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::{debug, warn};
 
 // ── 子模块声明 + 重新导出（pub use 同时满足内部使用和外部访问） ──
 pub mod keys;
@@ -67,6 +68,9 @@ pub struct SdkmConfig {
     //托管环境变量文件（仅 Unix）：None = 跟随 home（<home>/sdkm_env.sh|fish），Some = 用户自定义路径
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_file: Option<String>,
+    //日志级别：off/error/warn/info/debug/trace（SDKM_LOG 环境变量优先；文件路径固定随 home）
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
     //network
     #[serde(default)]
     pub network: NetworkConfig,
@@ -74,6 +78,33 @@ pub struct SdkmConfig {
     #[serde(default, rename = "sdk")]
     pub sdks: Vec<SdkConfig>,
 }
+
+/// 默认日志级别
+fn default_log_level() -> String {
+    "info".to_string()
+}
+
+/// 只读取顶层 `log_level` 键（忽略其余配置），供前端在完整配置解析前初始化日志。
+///
+/// 文件缺失/语法错误时返回默认值，不阻断启动；完整配置错误仍由业务路径上报。
+pub fn load_log_level() -> String {
+    #[derive(Deserialize, Default)]
+    struct LevelOnly {
+        #[serde(default = "default_log_level")]
+        log_level: String,
+    }
+
+    let Ok(path) = get_sdkm_config_path() else {
+        return default_log_level();
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return default_log_level();
+    };
+    toml::from_str::<LevelOnly>(&raw)
+        .map(|c| c.log_level)
+        .unwrap_or_else(|_| default_log_level())
+}
+
 /// [network] network settings
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct NetworkConfig {
@@ -398,6 +429,7 @@ impl Default for SdkmConfig {
             symlink_dir: None,
             // None = 跟随 home（<home>/sdkm_env.sh|fish）；仅 Unix 生效
             env_file: None,
+            log_level: default_log_level(),
             network: NetworkConfig::default(),
             sdks: Self::get_default_builtin_sdks(),
         }
@@ -509,17 +541,19 @@ impl SdkmConfig {
         let tmp_name = format!("{}.tmp.{:016x}", CONFIG_FILE_NAME, ts & 0xFFFFFFFFFFFFFFFF);
         let tmp_path = dir.join(&tmp_name);
 
-        // 写入临时文件
-        fs::write(&tmp_path, &content).context("Failed to write temporary config file")?;
-
-        // rename 临时文件 → 正式文件
-        let rename_result = fs::rename(&tmp_path, &config_path);
-        if rename_result.is_err() {
-            // rename 失败，清理临时文件后返回错误
+        // 写临时 + rename，任一步失败都清理临时文件
+        let result = fs::write(&tmp_path, &content)
+            .context("Failed to write temporary config file")
+            .and_then(|()| {
+                fs::rename(&tmp_path, &config_path).context("Failed to rename temporary config to final path")
+            });
+        if let Err(e) = result {
             let _ = fs::remove_file(&tmp_path); // 尽力清理
-            return rename_result.context("Failed to rename temporary config to final path");
+            warn!(path = %config_path.display(), error = %format!("{e:#}"), "config atomic write failed");
+            return Err(e);
         }
 
+        debug!(path = %config_path.display(), "config written atomically");
         Ok(())
     }
 
@@ -555,6 +589,7 @@ impl SdkmConfig {
         match key {
             ConfigKey::SymlinkDir => self.resolved_symlink_dir(),
             ConfigKey::EnvFile => self.resolved_env_file(),
+            ConfigKey::LogLevel => Ok(self.log_level.clone()),
             ConfigKey::NetworkProxy => Ok(self.network.proxy.clone().unwrap_or_default()),
             ConfigKey::NetworkSslVerify => Ok(self.network.ssl_verify.to_string()),
             ConfigKey::NetworkConnectTimeout => Ok(self.network.connect_timeout.to_string()),
@@ -665,6 +700,7 @@ impl SdkmConfig {
         match key {
             ConfigKey::SymlinkDir => self.symlink_dir = if value.is_empty() { None } else { Some(value) },
             ConfigKey::EnvFile => self.env_file = if value.is_empty() { None } else { Some(value) },
+            ConfigKey::LogLevel => self.log_level = value,
             ConfigKey::NetworkProxy => self.network.proxy = Some(value),
             ConfigKey::NetworkSslVerify => self.network.ssl_verify = value == "true",
             ConfigKey::NetworkConnectTimeout => self.network.connect_timeout = value.parse().unwrap_or(30),
@@ -829,7 +865,10 @@ impl SdkmConfig {
                 }
             }
             // 不可删除的顶层键不应到达此处
-            ConfigKey::NetworkSslVerify | ConfigKey::NetworkConnectTimeout | ConfigKey::NetworkCacheTtlSecs => {}
+            ConfigKey::NetworkSslVerify
+            | ConfigKey::NetworkConnectTimeout
+            | ConfigKey::NetworkCacheTtlSecs
+            | ConfigKey::LogLevel => {}
         }
     }
 
@@ -1014,6 +1053,7 @@ impl SdkmConfig {
                 resolved
             }
         }));
+        entries.push(("log_level".to_string(), self.log_level.clone()));
 
         // network 子表
         entries.push((
@@ -1645,5 +1685,38 @@ mod reset_tests {
         assert_eq!(maven.version_fallback_url.as_deref(), seed.version_fallback_url);
         // 空串是显式关闭备源，不能被种子回填
         assert_eq!(maven.download_fallback_url.as_deref(), Some(""));
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    use crate::report::NullSink;
+
+    /// log.level 键：解析、校验归一化、get/list 可见
+    #[test]
+    fn log_level_key_normalizes_and_lists() {
+        let mut config = SdkmConfig::default();
+        assert_eq!(config.get_value(&ConfigKey::LogLevel).unwrap(), "info");
+        assert!(matches!(parse_config_key("log_level").unwrap(), ConfigKey::LogLevel));
+
+        let validated = validate_by_type("DEBUG", &ValueType::LogLevel).unwrap();
+        config.apply_set_value(&ConfigKey::LogLevel, validated);
+        assert_eq!(config.log_level, "debug");
+        assert!(config.list_all_values().iter().any(|(k, v)| k == "log_level" && v == "debug"));
+
+        assert!(validate_by_type("noisy", &ValueType::LogLevel).is_err());
+        assert!(validate_by_type("", &ValueType::LogLevel).is_err());
+        // warning 是 warn 的合法别名（与 SDKM_LOG 环境变量解析一致）
+        assert_eq!(validate_by_type("WARNING", &ValueType::LogLevel).unwrap().into_string(), "warn");
+    }
+
+    /// log_level 不允许删除（恢复默认走 config set）
+    #[test]
+    fn log_level_is_not_deletable() {
+        let mut config = SdkmConfig::default();
+        let before = config.log_level.clone();
+        assert!(config.delete_value(&ConfigKey::LogLevel, &NullSink).is_err());
+        assert_eq!(config.log_level, before);
     }
 }

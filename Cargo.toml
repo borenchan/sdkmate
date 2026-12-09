@@ -58,6 +58,12 @@ crossterm = { version = "0.28.1" }
 toml = "0.8"
 # 错误处理（带 backtrace）
 anyhow = { version = "1",features = ["backtrace"] }
+# 结构化日志事件（core 只发事件，订阅器由 CLI/GUI 前端初始化）
+tracing = "0.1"
+# 日志订阅器：仅 fmt（文件输出不需要 ansi；不用 env-filter 避免拉入 regex-automata）
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+# 日志时间戳本地时区格式化
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Windows 注册表/消息广播 API
 winreg  = {version = "0.56"}
 windows-sys = { version = "0.61", features = [

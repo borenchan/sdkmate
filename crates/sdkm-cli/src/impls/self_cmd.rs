@@ -36,6 +36,13 @@ pub enum SelfSub {
     Update(SelfUpdateHandler),
 }
 
+impl SelfHandler {
+    /// 是否自卸载：会删除 home，CLI 入口据此跳过日志初始化
+    pub fn is_uninstall(&self) -> bool {
+        matches!(self.command, SelfSub::Uninstall(_))
+    }
+}
+
 impl CommandHandler for SelfHandler {
     fn run(&self) -> anyhow::Result<()> {
         match &self.command {

@@ -22,6 +22,7 @@ use anyhow::{Context, Result};
 use sdkm_util::consts::{ENV_BLOCK_BEGIN, ENV_BLOCK_END, ENV_PATH, ENV_SOURCE_COMMENT_LINE};
 use sdkm_util::path::{expand_tilde, get_default_env_file_path};
 use sdkm_util::shell::{PathModel, ProfilePersistence, Shell, detect_shell};
+use tracing::debug;
 
 use crate::config::SdkmConfig;
 use crate::env::{EnvAction, EnvOperation};
@@ -227,6 +228,7 @@ impl UnixEnvOperation {
             fs::create_dir_all(parent)?;
         }
         fs::write(file_path, content)?;
+        debug!(file = %file_path.display(), "managed env file written");
         Ok(())
     }
 
@@ -374,6 +376,9 @@ impl UnixEnvOperation {
                     env::set_var(ENV_PATH, new_path);
                 }
             }
+        } else {
+            // 持久化文件已写成功，source 失败只影响本进程 PATH 刷新，不影响落盘
+            debug!(file = %file_path.display(), "source env file failed, process PATH not refreshed");
         }
 
         Ok(())

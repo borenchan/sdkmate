@@ -18,6 +18,7 @@ clap = { workspace = true }
 crossterm = { workspace = true }
 indicatif = { workspace = true }
 anyhow = { workspace = true}
+tracing = { workspace = true }
 unicode-width = { workspace = true }
 
 # CLI 入口（原根目录 main.rs）

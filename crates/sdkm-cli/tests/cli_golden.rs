@@ -62,7 +62,8 @@ fn run_in(fx: &Sandbox, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
     cmd.args(args)
         .env("SDKM_HOME", &fx.root)
         .current_dir(fx.work())
-        .env_remove("SDKM_ACTIVE_JAVA"); // 隔离宿主残留的会话层变量
+        .env_remove("SDKM_ACTIVE_JAVA") // 隔离宿主残留的会话层变量
+        .env_remove("SDKM_LOG"); // 隔离宿主日志级别覆盖
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
@@ -345,4 +346,38 @@ fn use_project_pin_end_to_end() {
 
     let out = run_in(&fx, &["current", "java"], &[]);
     assert!(plain(&fx, &out.stdout).starts_with("ℹ️  java 21.0.5 (project"));
+}
+
+/// 普通命令落盘日志：<home>/logs/sdkm.log 含启动记录与命令名，stdout/stderr 不受影响
+#[test]
+fn logging_writes_file_for_normal_commands() {
+    let fx = Sandbox::new("logfile");
+    let out = run_in(&fx, &["current", "java"], &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let log = fs::read_to_string(fx.root.join("logs/sdkm.log")).expect("log file missing");
+    assert!(log.contains("sdkm started"), "log missing startup line: {log}");
+    assert!(log.contains("current"), "log missing command name: {log}");
+    // 日志不污染终端输出
+    assert!(plain(&fx, &out.stdout).starts_with("ℹ️  java 21.0.5"));
+    assert!(out.stderr.is_empty());
+}
+
+/// env / hook 是提示符热路径：不初始化日志，不产生 logs 目录
+#[test]
+fn logging_skipped_for_hot_path_commands() {
+    let fx = Sandbox::new("nolog");
+    let out = run_in(&fx, &["env", "--shell", "bash"], &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let out = run_in(&fx, &["hook", "bash"], &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!fx.root.join("logs").exists(), "hot path must not create logs dir");
+}
+
+/// SDKM_LOG=off 时不创建 logs 目录与日志文件（零 IO）
+#[test]
+fn logging_disabled_by_env() {
+    let fx = Sandbox::new("logoff");
+    let out = run_in(&fx, &["current", "java"], &[("SDKM_LOG", "off")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!fx.root.join("logs").exists(), "off must not create logs dir");
 }

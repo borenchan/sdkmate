@@ -4,6 +4,7 @@ use crate::shell::inject;
 use anyhow::Result;
 use sdkm_util::consts::ENV_PATH;
 use std::collections::HashMap;
+use tracing::debug;
 use windows_sys::Win32::UI::WindowsAndMessaging::HWND_BROADCAST;
 use winreg::RegKey;
 use winreg::RegValue;
@@ -18,6 +19,7 @@ impl EnvOperation for WindowsEnvOperation {
         let mut actions = Vec::with_capacity(envs.len());
         for (env_key, env_val) in envs {
             set_env_string_preserving_kind(&key, env_key, env_val)?;
+            debug!(key = %env_key, "registry env var written");
             actions.push(EnvAction::EnvSet {
                 key: env_key.clone(),
                 value: env_val.clone(),
@@ -42,6 +44,7 @@ impl EnvOperation for WindowsEnvOperation {
         let new_value = format!("{};{}", sdk_path, current);
         set_env_string_preserving_kind(&key, ENV_PATH, &new_value)?;
         broadcast_env_change();
+        debug!(path = %sdk_path, "registry PATH entry added");
         Ok(vec![EnvAction::PathAdded {
             path: sdk_path.to_string(),
         }])
@@ -69,6 +72,7 @@ impl EnvOperation for WindowsEnvOperation {
         }
         set_env_string_preserving_kind(&key, ENV_PATH, &new_value)?;
         broadcast_env_change();
+        debug!(path = %target, "registry PATH entry removed");
         Ok(vec![EnvAction::PathRemoved {
             path: target.to_string(),
         }])

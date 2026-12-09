@@ -70,6 +70,8 @@ pub enum TaskId {
         token: Option<String>,
         mirror: Option<String>,
     },
+    /// 修改日志级别（config.toml 顶层 log_level，CLI/GUI 共用）
+    ConfigSetLogLevel { level: String },
     /// 读取项目 .sdkm.toml（dir 为项目目录）
     ProjectLoad { dir: String },
     /// 保存项目 .sdkm.toml（pins；空 = 清除全部固定）
@@ -158,6 +160,7 @@ pub enum TaskOutcome {
         token: String,
         mirror: String,
         symlink_dir: String,
+        log_level: String,
     },
     /// 系统目录选择结果
     DirectoryPicked(Option<String>),
@@ -309,6 +312,13 @@ async fn build_outcome(
         Err(e) => {
             // 失败：错误经 Core Error 事件展示；操作类回 Failed 让 UI 解除忙碌态并刷新（不弹成功提示）
             // 用户主动取消不提示错误（避免取消后弹红色提示）
+            // 脱敏：ConfigSaveNetwork 携带 token/代理凭据，只记任务名，不 Debug 整体
+            match id {
+                TaskId::ConfigSaveNetwork { .. } => {
+                    tracing::error!(task = "ConfigSaveNetwork", error = %format!("{e:#}"), "gui task failed");
+                }
+                _ => tracing::error!(task = ?id, error = %format!("{e:#}"), "gui task failed"),
+            }
             if !cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
                 let _ = tx.send(GuiEvent::Core(sdkm_core::report::CoreEvent::Error(format!("{e:#}"))));
             }
@@ -324,6 +334,7 @@ async fn build_outcome(
                 | TaskId::ConfigResetAllSdks
                 | TaskId::ConfigResetSdk { .. }
                 | TaskId::ConfigSaveNetwork { .. }
+                | TaskId::ConfigSetLogLevel { .. }
                 | TaskId::ConfigSaveSymlink { .. }
                 | TaskId::ProjectSave { .. }
                 | TaskId::UninstallSelf
@@ -543,6 +554,13 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
             }
             Ok(TaskOutcome::Done)
         }
+        TaskId::ConfigSetLogLevel { level } => {
+            use sdkm_core::config::{ConfigKey, ValueType, validate_by_type};
+            // 与 CLI 同一校验/归一化（非法值拒绝，warning → warn）
+            let validated = validate_by_type(&level, &ValueType::LogLevel)?;
+            manager.config.set_value(&ConfigKey::LogLevel, validated, sink.as_ref())?;
+            Ok(TaskOutcome::Done)
+        }
         TaskId::ProjectAutoLoad => {
             // 优先 hook 缓存里最近使用过的项目（key = 项目目录）
             if let Some(p) = sdkm_core::hook_cache::cached_projects().first() {
@@ -594,6 +612,7 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
                 token: manager.config.network.github_token.clone().unwrap_or_default(),
                 mirror: get(&ConfigKey::NetworkGithubDownloadMirror),
                 symlink_dir: manager.config.resolved_symlink_dir().unwrap_or_default(),
+                log_level: manager.config.log_level.clone(),
             })
         }
         TaskId::DiagEnv => Ok(TaskOutcome::EnvStatus(Ok(sdkm_core::doctor::collect_environment_status(

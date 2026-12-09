@@ -10,6 +10,8 @@ pub enum ConfigKey {
     // 顶层键
     SymlinkDir,
     EnvFile,
+    // 顶层日志级别键
+    LogLevel,
     // network 子表键
     NetworkProxy,
     NetworkSslVerify,
@@ -31,6 +33,7 @@ impl ConfigKey {
         match self {
             ConfigKey::SymlinkDir => "symlink_dir".to_string(),
             ConfigKey::EnvFile => "env_file".to_string(),
+            ConfigKey::LogLevel => "log_level".to_string(),
             ConfigKey::NetworkProxy => "network.proxy".to_string(),
             ConfigKey::NetworkSslVerify => "network.ssl_verify".to_string(),
             ConfigKey::NetworkConnectTimeout => "network.connect_timeout".to_string(),
@@ -90,10 +93,11 @@ pub fn parse_config_key(key: &str) -> Result<ConfigKey> {
         1 => match parts[0] {
             "symlink_dir" => Ok(ConfigKey::SymlinkDir),
             "env_file" => Ok(ConfigKey::EnvFile),
+            "log_level" => Ok(ConfigKey::LogLevel),
             _ => bail_invalid_key(key),
         },
 
-        // 两段键名：network.* 或 sdk.*
+        // 两段键名：network.* / sdk.*
         2 => match parts[0] {
             "network" => match parts[1] {
                 "proxy" => Ok(ConfigKey::NetworkProxy),
@@ -249,7 +253,7 @@ fn bail_invalid_key(key: &str) -> Result<ConfigKey> {
     bail!(
         "Invalid config key '{}'.\nValid keys:\n  {}\n  network.proxy, network.ssl_verify, network.connect_timeout, network.cache_ttl_secs, network.github_token, network.github_download_mirror\n  sdk.<name>.version_url, sdk.<name>.download_url, sdk.<name>.current_version, ...\n  sdk.<name>.extra_vars.<KEY>, sdk.<name>.extra_paths.<N>",
         key,
-        "symlink_dir, env_file,"
+        "symlink_dir, env_file, log_level,"
     )
 }
 
@@ -258,6 +262,7 @@ pub fn known_keys() -> Vec<&'static str> {
     vec![
         "symlink_dir",
         "env_file",
+        "log_level",
         "network.proxy",
         "network.ssl_verify",
         "network.connect_timeout",

@@ -36,6 +36,8 @@ pub enum ValueType {
     OsStyle,
     /// 下载模板 {arch} 命名风格 → 枚举白名单（default/adoptium/python/go）
     ArchStyle,
+    /// 日志级别 → off/error/warn/info/debug/trace（大小写不敏感，warning 归一化为 warn）
+    LogLevel,
 }
 
 /// 校验后的值容器（携带具体类型，用于 set 操作）
@@ -97,6 +99,7 @@ pub fn field_type(key: &ConfigKey) -> ValueType {
     match key {
         ConfigKey::SymlinkDir => ValueType::Path,
         ConfigKey::EnvFile => ValueType::OptionalPath,
+        ConfigKey::LogLevel => ValueType::LogLevel,
         ConfigKey::NetworkProxy => ValueType::Url,
         ConfigKey::NetworkSslVerify => ValueType::Bool,
         ConfigKey::NetworkConnectTimeout => ValueType::U32 { min: 1, max: 600 },
@@ -174,6 +177,11 @@ pub fn key_meta(key: &ConfigKey, is_builtin: bool) -> KeyMeta {
             deletable: true,
             value_type: ValueType::Url,
             default_desc: "(none)".to_string(),
+        },
+        ConfigKey::LogLevel => KeyMeta {
+            deletable: false,
+            value_type: ValueType::LogLevel,
+            default_desc: "info".to_string(),
         },
         ConfigKey::NetworkSslVerify => KeyMeta {
             deletable: false,
@@ -306,6 +314,16 @@ pub fn validate_by_type(raw: &str, ty: &ValueType) -> Result<ValidatedValue> {
         ValueType::FreeString => validate_free_string(raw),
         ValueType::OsStyle => validate_style_name(raw, &["default", "short", "adoptium"]),
         ValueType::ArchStyle => validate_style_name(raw, &["default", "adoptium", "python", "go"]),
+        ValueType::LogLevel => validate_log_level(raw),
+    }
+}
+
+/// 日志级别白名单校验（与 util 共用归一化：大小写不敏感，warning → warn）
+fn validate_log_level(raw: &str) -> Result<ValidatedValue> {
+    use sdkm_util::logging::{LOG_LEVELS, normalize_level};
+    match normalize_level(raw) {
+        Some(normalized) => Ok(ValidatedValue::NonEmptyString(normalized.to_string())),
+        None => bail!("Invalid log level '{}'. Valid values: {}", raw, LOG_LEVELS.join(", ")),
     }
 }
 

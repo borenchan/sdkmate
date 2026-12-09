@@ -34,6 +34,14 @@ fn main() {
     // GUI 偏好独立于 CLI 配置（gui.toml）
     let prefs = prefs::GuiPrefs::load();
 
+    // 日志初始化失败不阻断启动；级别由 SDKM_LOG 覆盖 config.toml 顶层 log_level
+    let log_level = sdkm_core::config::load_log_level();
+    if sdkm_util::logging::init(&log_level).is_ok() {
+        tracing::info!(version = env!("CARGO_PKG_VERSION"), "gui started");
+    }
+    // panic 也留日志（GUI 无控制台，意外崩溃只能靠日志回溯）
+    sdkm_util::logging::install_panic_hook();
+
     gpui_kit::application().with_assets(assets::SdkAssets).run(move |cx| {
         // 必须最先调用：初始化组件系统
         gpui_kit::init(cx);

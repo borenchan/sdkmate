@@ -12,6 +12,7 @@ use sdkm_util::path::get_installed_sdks_dir;
 use sdkm_util::sdk::SdkId;
 use std::fs;
 use std::path::{Path, PathBuf};
+use tracing::{info, instrument};
 
 impl SdkManager {
     /// 导入本地版本目录（把用户已有的 SDK 版本目录移动到 store 托管）
@@ -20,6 +21,7 @@ impl SdkManager {
     /// - 版本名唯一：目标目录已存在直接拒绝
     /// - 链接/junction 源目录拒绝（store 必须是真实目录，move 链接会把激活环境搬走）
     /// - 跨盘时 move_dir 自动退化为 copy+delete（等效移动）；失败回滚半成品
+    #[instrument(skip(self), err(Debug), fields(sdk = %sdk, version, src = %src_dir.display()))]
     pub fn import_local_version(&self, sdk: &SdkId, src_dir: &Path, version: &str) -> Result<()> {
         let version = version.trim();
         if version.is_empty() {
@@ -101,6 +103,7 @@ impl SdkManager {
             }
         }
 
+        info!(target = %target_dir.display(), "local version imported");
         self.sink.success(format!("imported `{}` version `{}` to store", sdk, version));
         Ok(())
     }

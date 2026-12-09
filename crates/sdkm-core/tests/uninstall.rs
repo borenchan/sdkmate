@@ -141,6 +141,7 @@ fn disk_current(sdk: &str) -> Option<String> {
 #[test]
 fn uninstall_non_active_keeps_current() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -166,6 +167,7 @@ fn uninstall_non_active_keeps_current() {
 #[test]
 fn uninstall_active_with_other_switches() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -191,6 +193,7 @@ fn uninstall_active_with_other_switches() {
 #[test]
 fn uninstall_active_only_cleans_env() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),
@@ -228,6 +231,7 @@ fn uninstall_active_only_cleans_env() {
 #[test]
 fn uninstall_nonexistent_version_bails() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),

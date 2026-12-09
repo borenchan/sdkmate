@@ -61,9 +61,10 @@ sdkm-util  ←  sdkm-core  ←  sdkm-cli
                         ←  sdkm-gui
 ```
 
-- **sdkm-util**：无内部依赖的通用原语——SDK 类型与内置种子注册表、配置辅助、路径、shell backend、诊断数据。**不含终端渲染**。
+- **sdkm-util**：无内部依赖的通用原语——SDK 类型与内置种子注册表、配置辅助、路径、shell backend、诊断数据、日志订阅器（`logging`）。**不含终端渲染**。
 - **sdkm-core**：全部业务。**零打印、零 stdin、零终端渲染依赖**。
   - 过程消息经 `sdkm_core::report`（`CoreEvent` / `EventSink` / `ProgressKind` / `NullSink`）通知前端；
+  - core 只发 `tracing` 事件（`#[instrument]` + `info/warn/debug`），**不初始化订阅器、不写 stdout/stderr**；日志订阅器由 CLI/GUI 前端在进程早期经 `sdkm_util::logging::init` 初始化；
   - 命令结果走结构化返回值，最终失败走 `Result::Err`（同一失败不再额外发 Error 事件）；
   - 确认交互归调用端：core 只产出决策数据（`resolve_install_version` / `resolve_installed_version` / `resolve_uninstall_target` / `check_init_env`），CLI 用 prompt、GUI 用弹窗确认后再调执行 API；
   - runtime 归前端持有：core 只出 `*_async` API；长阻塞段统一走 `sdkm_core::runtime::run_blocking`（内部 `spawn_blocking`）。**只有 `runtime.rs` 知道阻塞怎么跑**。

@@ -366,6 +366,7 @@ fn core_flow_github_releases_direct_link() {
     let api_base = serve_routes(vec![("/api/repos/x/tool/releases", body.into_bytes())]);
 
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         env_file: None,
         network: NetworkConfig::default(),
         sdks: vec![SdkConfig {
@@ -405,6 +406,7 @@ fn core_flow_template_download() {
     ]);
 
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         env_file: None,
         network: NetworkConfig::default(),
         sdks: vec![SdkConfig {
@@ -454,6 +456,7 @@ fn core_flow_tomcat_html_discovery() {
     let mut extra_vars = HashMap::new();
     extra_vars.insert("CATALINA_HOME".to_string(), "{sdk_dir}".to_string());
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         env_file: None,
         network: NetworkConfig::default(),
         sdks: vec![SdkConfig {
@@ -524,6 +527,7 @@ fn core_flow_tomcat_html_discovery() {
 #[test]
 fn core_flow_java_vendor_store_isolation() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         env_file: None,
         network: NetworkConfig::default(),
         sdks: vec![SdkConfig {
@@ -578,6 +582,7 @@ fn core_flow_emits_event_sequence() {
     ]);
 
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         env_file: None,
         network: NetworkConfig::default(),
         sdks: vec![SdkConfig {
@@ -648,6 +653,7 @@ fn core_flow_emits_already_installed() {
     ]);
 
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         env_file: None,
         network: NetworkConfig::default(),
         sdks: vec![SdkConfig {
@@ -710,6 +716,7 @@ fn core_flow_fallback_download_bar_lifecycle() {
     ]);
 
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         env_file: None,
         network: NetworkConfig::default(),
         sdks: vec![SdkConfig {
@@ -786,6 +793,7 @@ fn core_flow_fallback_skips_retry_on_404() {
     ]);
 
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         env_file: None,
         network: NetworkConfig::default(),
         sdks: vec![SdkConfig {
@@ -834,6 +842,7 @@ fn switch_symlink_resolves_to_installed_version() {
     let api_base = serve_routes(vec![("/api/repos/x/tool/releases", body.into_bytes())]);
 
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         env_file: None,
         network: NetworkConfig::default(),
         sdks: vec![SdkConfig {

@@ -6,18 +6,20 @@
 
 use crate::app::{
     GuiApp, SetDefaultDiagnostics, SetDefaultOverview, SetDefaultProjects, SetDefaultSdk, SetDefaultSettings,
+    SetLogLevel,
 };
 use crate::components::{BtnSize, BtnVariant, btn, card, empty_state, pager, pill, sdk_icon};
 use crate::data::{SdkSourceEntry, TaskId};
 use crate::prefs::{GuiDensity, GuiLang, GuiThemeMode, card_pad, set_density};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, DropdownButton};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdkm_util::builtin::is_builtin_sdk;
+use sdkm_util::logging::LOG_LEVELS;
 
 /// 每页条数
 const PAGE_SIZE: usize = 10;
@@ -55,6 +57,8 @@ pub struct SettingsState {
     /// 符号链接目录（只读展示，浏览后写 config.toml）
     pub symlink_dir: String,
     pub picking_symlink: bool,
+    /// 日志级别（config.toml 顶层 log_level，下拉选中即写盘）
+    pub log_level: String,
     /// SDK 源草稿（4 个地址）
     pub sources: Vec<SourceDraft>,
     pub source_search: Entity<InputState>,
@@ -110,6 +114,7 @@ impl SettingsState {
             loaded: false,
             symlink_dir: String::new(),
             picking_symlink: false,
+            log_level: "info".to_string(),
             sources: Vec::new(),
             source_search,
             source_keyword: String::new(),
@@ -142,6 +147,7 @@ impl SettingsState {
         token: String,
         mirror: String,
         symlink_dir: String,
+        log_level: String,
         window: &mut Window,
         cx: &mut Context<GuiApp>,
     ) {
@@ -152,6 +158,7 @@ impl SettingsState {
         self.mirror.update(cx, |s, cx| s.set_value(&mirror, window, cx));
         self.ssl_verify = ssl_verify;
         self.symlink_dir = symlink_dir;
+        self.log_level = log_level;
         self.loaded = true;
     }
 
@@ -199,8 +206,8 @@ fn tab_labels(t: &crate::i18n::Lang) -> [(&'static str, IconName); 4] {
     ]
 }
 
-/// tab 对应的分区索引（内容卡顺序：界面/网络/目录/源/自定义）
-const TAB_SECTION: [usize; 4] = [0, 1, 3, 4];
+/// tab 对应的分区索引（内容卡顺序：界面/网络/日志/目录/源/自定义）
+const TAB_SECTION: [usize; 4] = [0, 1, 4, 5];
 
 /// 渲染设置页（tab 锚点栏 + 单一滚动容器堆叠全部分区）
 pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
@@ -240,10 +247,11 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child((*label).to_string()))
         }));
 
-    // 滚动容器的直接子元素 = 5 个分区卡（顺序与 TAB_SECTION 对应）
+    // 滚动容器的直接子元素 = 6 个分区卡（顺序与 TAB_SECTION 对应）
     let sections: Vec<AnyElement> = vec![
         interface_card(app, cx).into_any_element(),
         network_card(app, cx).into_any_element(),
+        general_card(app, cx).into_any_element(),
         dirs_card(app, cx).into_any_element(),
         sources_card(app, cx).into_any_element(),
         custom_card(app, cx).into_any_element(),
@@ -731,6 +739,71 @@ fn network_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
         content,
         cx,
     )
+}
+
+/// 通用卡（config.toml 顶层配置项；日志等级下拉选中即写盘并热切换当前进程）
+fn general_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
+    let t = app.lang;
+
+    let content = v_flex().gap_1().child(setting_row(
+        t.settings.lbl_log_level,
+        t.settings.lbl_log_level_desc,
+        h_flex().gap_2().child(log_level_dropdown(app)).child(
+            // 打开日志目录（logs/，文件管理器定位 sdkm.log）
+            Button::new("open-log-dir")
+                .ghost()
+                .small()
+                .icon(IconName::FolderOpen)
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Ok(dir) = sdkm_util::logging::log_dir() {
+                        let path = dir.display().to_string();
+                        app.dispatch(TaskId::OpenFile { path }, cx);
+                    }
+                })),
+        ),
+    ));
+
+    section_card(
+        "settings-general",
+        IconName::SlidersHorizontal,
+        t.settings.grp_general,
+        t.settings.grp_general_desc,
+        content,
+        cx,
+    )
+}
+
+/// 日志级别下拉（6 档，当前项打勾；写盘成功后热切换当前进程级别）
+fn log_level_dropdown(app: &GuiApp) -> impl IntoElement {
+    let current = app.settings.log_level.clone();
+    let menu = DropdownButton::new("log-level-dropdown")
+        .button(
+            Button::new("log-level-btn")
+                .outline()
+                .small()
+                .w(px(180.))
+                .icon(IconName::FileText)
+                .label(level_label(&current)),
+        )
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            LOG_LEVELS.iter().fold(menu, |m, lv| {
+                m.menu_with_check(level_label(lv), *lv == current, Box::new(SetLogLevel { level: lv.to_string() }))
+            })
+        });
+    div().w(px(220.)).child(menu)
+}
+
+/// 日志级别展示名（首字母大写；未知值原样展示）
+fn level_label(level: &str) -> String {
+    match level {
+        "off" => "Off".to_string(),
+        "error" => "Error".to_string(),
+        "warn" => "Warn".to_string(),
+        "info" => "Info".to_string(),
+        "debug" => "Debug".to_string(),
+        "trace" => "Trace".to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// 目录设置卡（Home/存储只读，符号链接目录可浏览选择）

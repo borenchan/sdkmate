@@ -87,7 +87,7 @@ Windows 下如果当前不是管理员身份，引导页会显示警告并提供
 | 标签 | 内容 | 落盘位置 |
 |:---|:---|:---|
 | **界面偏好设置** | 语言（中文/English）、主题（浅色/深色/跟随系统）、默认页面、界面密度（标准/紧凑） | `gui.toml` |
-| **SDKM 环境设置** | 网络（代理、SSL 校验、连接超时、缓存有效期、GitHub Token、GitHub 镜像源）；目录（Home、存储目录只读；符号链接目录可「浏览」或「跟随 Home 目录」）。网络区「重置」等价 `config reset network`（代理/SSL/超时/缓存/镜像恢复默认，Token 保留） | `config.toml` |
+| **SDKM 环境设置** | 网络（代理、SSL 校验、连接超时、缓存有效期、GitHub Token、GitHub 镜像源）；日志（日志等级下拉，选中即写 `log_level`，等价 `config set log_level`，CLI 下次命令生效、GUI 重启后生效）；目录（Home、存储目录只读；符号链接目录可「浏览」或「跟随 Home 目录」）。网络区「重置」等价 `config reset network`（代理/SSL/超时/缓存/镜像恢复默认，Token 保留） | `config.toml` |
 | **内置 SDK 设置** | 仅列出内置 SDK（与「自定义 SDK 设置」互斥），每行「修改」打开「编辑 SDK 源」对话框：四个 URL（版本发现主/备、下载主/备）、`bin_dir`、环境变量、额外 PATH 均可改。每行「重置」等价 `config reset sdk.<name>`，列表底部「重置全部」等价 `config reset sdks`（均保留当前激活版本） | `config.toml` |
 | **自定义 SDK 设置** | 新增 / 修改 / 移除自定义 SDK（内置不可移除）；修改弹层与内置 SDK 完全一致 | `config.toml` |
 
@@ -98,7 +98,7 @@ Windows 下如果当前不是管理员身份，引导页会显示警告并提供
 - **环境诊断**：检查 sdkm 是否在 PATH、CLI 是否可执行、配置文件 / 存储目录 / 符号链接目录状态、Shell 类型与 Hook 是否注册。「重新检查」刷新；「修复环境」等价非 force 的 `sdkm init`；「注入 Hook」可在 Hook 未注册时单独补注入（等价手动追加 `sdkm hook` 行）。
 - **Shell 集成**：展开「详细信息」查看具体提示，「查看安装指南」跳到 [usage.md · Shell 支持](./usage.md#shell-支持与-hook-注册)。
 - **sdkm 更新**：检查更新 / 立即更新 / 回滚版本；同时显示 CLI 与 GUI 版本，不一致时提示对齐。更新或回滚完成后进入「重启后生效」态，出现「立即重启」按钮——磁盘二进制已换新，重启 GUI 后使用新版本。
-- **高级操作**：重置环境配置（`init --force`，会覆盖 `config.toml`）、查看配置文件、清除缓存数据（等价 `sdkm clean`，不影响已安装 SDK）、卸载 sdkm。
+- **高级操作**：重置环境配置（`init --force`，会覆盖 `config.toml`）、查看配置文件、打开日志（`<sdkm_home>/logs/sdkm.log`）、清除缓存数据（等价 `sdkm clean`，不影响已安装 SDK）、卸载 sdkm。
 - **常见问题**：使用文档、GitHub Issues、项目主页链接。
 
 ## 与 CLI 的关系

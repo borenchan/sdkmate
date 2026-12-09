@@ -128,6 +128,7 @@ fn make_version_dir(temp: &Path, sdk: &str, ver: &str) -> PathBuf {
 #[test]
 fn self_uninstall_cleans_all_and_removes_home() {
     let config = SdkmConfig {
+        log_level: "info".to_string(),
         symlink_dir: None,
         env_file: None,
         network: NetworkConfig::default(),

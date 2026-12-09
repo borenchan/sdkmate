@@ -14,6 +14,7 @@ use sdkm_util::sdk::SdkId;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use tracing::{debug, info, instrument, warn};
 
 /// resolve_local_version 的返回：精确版本 + 是否模糊命中（调用端据此决定是否确认）
 pub struct ResolvedLocalVersion {
@@ -51,6 +52,7 @@ macro_rules! try_step {
     ($expr:expr, $snapshot:expr, $manager:expr, $msg:expr $(, $fmt_arg:expr)* $(,)?) => {
         match $expr {
             Err(e) => {
+                warn!(error = %format!("{e:#}"), "switch step failed, rolling back");
                 $manager.sink.warning(format!($msg $(, $fmt_arg)*));
                 rollback($snapshot, $manager)?;
                 // 已知权限错误（access denied 5 / EACCES 13、privilege not held 1314）属用户环境问题，
@@ -72,6 +74,7 @@ macro_rules! try_step {
 impl SdkManager {
     /// 解析本地已装版本（模糊输入 → 精确版本）。只读，供调用端展示解析结果并获取确认
     /// （模糊确认在调用端做，core 零 stdin）；执行段自行重新校验，不信任本结果。
+    #[instrument(skip(self), err(Debug), fields(sdk = %sdk, version_input))]
     pub fn resolve_installed_version(&self, sdk: &SdkId, version_input: &str) -> Result<ResolvedLocalVersion> {
         let versions = self.list_local_sdk_versions(sdk)?;
         if versions.is_empty() {
@@ -90,6 +93,7 @@ impl SdkManager {
         })
     }
 
+    #[instrument(skip(self), err(Debug), fields(sdk = %sdk, version_input = sdk_version))]
     pub fn switch_sdk_to_version(&mut self, sdk: &SdkId, sdk_version: &str) -> Result<()> {
         // ── Phase 0: 前置检查(只读操作,无副作用) ──
         let versions = self.list_local_sdk_versions(sdk)?;
@@ -100,9 +104,11 @@ impl SdkManager {
         let version_strings: Vec<String> = versions.iter().map(|v| v.sdk_version.clone()).collect();
         let matched = match_installed_version(sdk, &version_strings, sdk_version)?;
         let target_version = matched.full_version;
+        info!(target = %target_version, fuzzy = matched.fuzzy_matched, "switch target resolved");
 
         let is_active = versions.iter().any(|v| v.is_active && v.sdk_version == target_version);
         if is_active {
+            info!("target version already active");
             self.sink
                 .success(format!("switch sdk `{sdk}` to version `{target_version}` success!"));
             return Ok(());
@@ -156,6 +162,7 @@ impl SdkManager {
             sdk_symlink_dir.display(),
             current_version_sdk.sdk_dir.display()
         ));
+        debug!(link = %sdk_symlink_dir.display(), target = %current_version_sdk.sdk_dir.display(), "symlink updated");
 
         // 仅当 bin 目录不在 PATH 中时才更新 PATH；add_to_path=false 的 SDK（如 Tomcat）
         // 不注入 PATH，仅设 extra_vars（CATALINA_HOME）
@@ -221,6 +228,7 @@ impl SdkManager {
         );
 
         // ── Phase 4: 成功完成 ──
+        info!(target = %target_version, "switch completed");
         // hook 已注入时按回车（prompt 触发 sdkm env 重建 PATH）即生效；未注入（手动 eval 场景）仍需重启
         if add_to_path {
             self.sink.info(
@@ -393,6 +401,7 @@ fn rollback(snapshot: &SwitchSnapshot, manager: &mut SdkManager) -> Result<()> {
     if !failures.is_empty() {
         manager.sink.warning("Switch failed and rollback was incomplete:".to_string());
         for f in &failures {
+            warn!(description = %f.description, suggestion = f.suggestion, "switch rollback incomplete");
             manager.sink.detail(format!("• {}", f.description));
             manager.sink.detail(format!("  → {}", f.suggestion));
         }

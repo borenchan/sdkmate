@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
+use tracing::{debug, info, warn};
 
 use super::truncate;
 
@@ -87,8 +88,10 @@ pub async fn fetch_version_data(
 ) -> Result<String> {
     // 缓存优先:新鲜则立即返回,不发起网络请求
     if let Some(cached) = load_from_cache_if_fresh(cache_key, cache_ttl_secs) {
+        debug!(cache_key, "version cache hit");
         return Ok(cached);
     }
+    debug!(cache_key, "version cache miss");
 
     // 候选源链：GitHub 白名单域名（含 api.github.com）展开为「镜像前缀 + 高校镜像 + 直连」，
     // 多候选并行竞速，单个坏源不再吃掉整段重试时间
@@ -119,7 +122,9 @@ pub async fn fetch_version_data(
     .await;
 
     if let Ok(body) = primary_result {
-        let _ = save_to_cache(cache_key, &body);
+        if let Err(e) = save_to_cache(cache_key, &body) {
+            warn!(cache_key, error = %e, "failed to write version cache");
+        }
         return Ok(body);
     }
 
@@ -158,7 +163,9 @@ pub async fn fetch_version_data(
         .await;
 
         if let Ok(body) = secondary_result {
-            let _ = save_to_cache(cache_key, &body);
+            if let Err(e) = save_to_cache(cache_key, &body) {
+                warn!(cache_key, error = %e, "failed to write version cache");
+            }
             return Ok(body);
         }
         sink.warning(format!(
@@ -173,6 +180,7 @@ pub async fn fetch_version_data(
 
     // 主备均失败 → 返回过期缓存作为降级兜底
     if let Some(cached) = load_from_cache_stale(cache_key) {
+        debug!(cache_key, "using stale version cache fallback");
         sink.warning(format!(
             "[{sdk_label}] both primary and secondary sources failed, using stale local cache (may be outdated)"
         ));
@@ -253,7 +261,11 @@ async fn fetch_from_candidates(
     let mut last_err = None;
     for (idx, result) in results {
         match result {
-            Ok(body) => return Ok(body),
+            Ok(body) => {
+                // 竞速胜者：多个镜像同时发起，这是「为什么选中它」的直接答案
+                info!(url = %candidates[idx], "version data race winner");
+                return Ok(body);
+            }
             Err(e) => {
                 if candidates[idx] == original_url {
                     original_err = Some(e);
@@ -270,6 +282,7 @@ async fn fetch_from_candidates(
 
 /// 单候选一次性请求（并行竞速用，不做重试）
 async fn fetch_body_once(client: &Client, url: &str, headers: Option<HashMap<String, String>>) -> Result<String> {
+    info!(url, "version data request");
     let mut req = client.get(url);
     if let Some(hdrs) = &headers {
         for (k, v) in hdrs {
@@ -334,6 +347,7 @@ async fn try_url_with_retry(
     attempts_budget: u32,
 ) -> Result<String> {
     for attempt in 0..attempts_budget {
+        info!(url, attempt = attempt + 1, "version data request");
         let mut req = client.get(url);
         if let Some(hdrs) = &headers {
             for (k, v) in hdrs {

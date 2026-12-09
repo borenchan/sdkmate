@@ -109,10 +109,44 @@ pub trait CommandHandler {
 }
 
 impl Commands {
+    /// 子命令名（日志用；不含参数，避免泄露 token 等敏感值）
+    fn command_name(&self) -> &'static str {
+        match self {
+            Commands::Init(_) => "init",
+            Commands::Install(_) => "install",
+            Commands::Uninstall(_) => "uninstall",
+            Commands::List(_) => "list",
+            Commands::Switch(_) => "switch",
+            Commands::Use(_) => "use",
+            Commands::Env(_) => "env",
+            Commands::Hook(_) => "hook",
+            Commands::Current(_) => "current",
+            Commands::Config(_) => "config",
+            Commands::Doctor(_) => "doctor",
+            Commands::Clean(_) => "clean",
+            Commands::Self_(_) => "self",
+        }
+    }
+
     /// 执行子命令，返回退出码
     pub fn run(self) -> ExitCode {
         // 获取完整命令行输入（用于 bug report 信息）
         let command_line = full_command_line();
+        // env/hook 是提示符热路径，self uninstall 会删 home——均跳过日志初始化
+        let log_enabled = !matches!(self, Commands::Env(_) | Commands::Hook(_))
+            && !matches!(&self, Commands::Self_(h) if h.is_uninstall());
+        if log_enabled {
+            let level = sdkm_core::config::load_log_level();
+            if sdkm_util::logging::init(&level).is_ok() {
+                tracing::info!(
+                    version = env!("CARGO_PKG_VERSION"),
+                    command = self.command_name(),
+                    "sdkm started"
+                );
+            }
+        }
+        // panic 也留日志（意外崩溃可回溯；未初始化日志时退化为默认 stderr 输出）
+        sdkm_util::logging::install_panic_hook();
         let res = match self {
             Commands::Init(handler) => handler.run(),
             Commands::Install(handler) => handler.run(),
@@ -131,6 +165,8 @@ impl Commands {
         match res {
             Ok(()) => ExitCode::SUCCESS,
             Err(cli_err) => {
+                // 只记错误链，不记完整命令行（可能含 token 等敏感参数）
+                tracing::error!(error = %format!("{cli_err:#}"), "command failed");
                 error!("{}", cli_err);
                 #[cfg(debug_assertions)]
                 error!("debug log detail:\n {}", cli_err.backtrace());

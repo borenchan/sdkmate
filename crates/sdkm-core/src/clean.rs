@@ -13,6 +13,7 @@ use sdkm_util::consts::{SDKM_CACHE_DIR, SDKM_TMP_DIR};
 use sdkm_util::path::get_sdkm_home;
 use std::fs;
 use std::path::Path;
+use tracing::{info, instrument, warn};
 
 /// 清理结果（释放字节数）
 #[derive(Debug, Clone, Default)]
@@ -33,6 +34,7 @@ impl SdkManager {
     /// 清理缓存与临时目录（want_cache / want_tmp 至少一真，由调用端按参数保证）
     ///
     /// 目录本身保留，只删内容；不存在视为 0 字节。
+    #[instrument(skip(self), err(Debug), fields(want_cache, want_tmp))]
     pub fn clean(&self, want_cache: bool, want_tmp: bool) -> Result<CleanReport> {
         let home = get_sdkm_home()?;
         let mut report = CleanReport::default();
@@ -42,6 +44,11 @@ impl SdkManager {
         if want_tmp {
             report.tmp_bytes = self.clean_dir_contents(&home.join(SDKM_TMP_DIR))?;
         }
+        info!(
+            cache_bytes = report.cache_bytes,
+            tmp_bytes = report.tmp_bytes,
+            "clean completed"
+        );
         Ok(report)
     }
 
@@ -64,11 +71,14 @@ impl SdkManager {
             };
             match removed {
                 Ok(()) => freed += size,
-                Err(e) => self
-                    .sink
-                    .warning(format!("failed to remove `{}`: {e} (skipped)", path.display())),
+                Err(e) => {
+                    warn!(path = %path.display(), error = %e, "failed to remove clean target");
+                    self.sink
+                        .warning(format!("failed to remove `{}`: {e} (skipped)", path.display()));
+                }
             }
         }
+        info!(dir = %dir.display(), freed, "directory contents cleaned");
         Ok(freed)
     }
 }

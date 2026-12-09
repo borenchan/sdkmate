@@ -321,7 +321,7 @@ sdkm config <subcommand> [args]
 | `add-sdk <NAME> ...` | — | 新增自定义 SDK 条目（详见 [custom-sdk.md](./custom-sdk.md)） |
 | `remove-sdk <NAME>` | — | 移除自定义 SDK（内置 SDK 不可移除） |
 
-`<KEY>` 使用点分隔格式，例如 `network.proxy`、`sdk.java.download_url`、`sdk.java.extra_vars.JAVA_HOME`。
+`<KEY>` 使用点分隔格式，例如 `network.proxy`、`sdk.java.download_url`、`sdk.java.extra_vars.JAVA_HOME`、`log_level`。
 
 示例：
 
@@ -330,6 +330,7 @@ sdkm config set network.proxy http://127.0.0.1:7890   # 设置 HTTP 代理
 sdkm config get network.github_token                  # 读取 token（脱敏显示）
 sdkm config list                                      # 列出全部配置
 sdkm config delete network.proxy                      # 删除代理（恢复默认）
+sdkm config set log_level debug                       # 打开调试日志（同 SDKM_LOG=debug）
 sdkm config reset network                             # 网络设置恢复内置默认（镜像按地区自动）
 sdkm config reset sdk.maven                           # Maven 源恢复内置默认
 sdkm config reset sdks                                # 全部内置 SDK 恢复默认（自定义跳过）
@@ -365,7 +366,7 @@ sdkm doctor --fix   # Windows：把被历史版本写成 REG_SZ 的机器 PATH �
 | 分节 | 内容 |
 |:---|:---|
 | `version & platform` | sdkm 版本、平台三元组、系统版本 |
-| `home & paths` | home / store / symlink / config 路径与存在性（`SDKM_HOME` 覆盖会高亮标注） |
+| `home & paths` | home / store / symlink / config / 日志文件路径与存在性（`SDKM_HOME` 覆盖会高亮标注） |
 | `shell & env persistence` | 检测到的 shell、各 profile 的 hook 注册状态、托管 env 文件（仅 Unix） |
 | `network config` | 代理 / SSL 校验 / 超时 / 缓存 TTL / GitHub Token（敏感值只报 set/unset，不打印内容） |
 | `installed SDKs` | 已安装 SDK 及其当前版本（标题带 `已安装 / 已注册` 总数） |

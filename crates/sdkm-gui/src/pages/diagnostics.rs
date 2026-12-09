@@ -32,6 +32,8 @@ pub struct DiagnosticsState {
     pub cleaning: bool,
     /// 最近一次检查到的最新版本号
     pub latest: Option<String>,
+    /// 日志文件路径（随 home 固定，构造时解析一次，避免每帧重复算）
+    pub log_path: Option<String>,
 }
 
 impl DiagnosticsState {
@@ -47,6 +49,7 @@ impl DiagnosticsState {
             updating: false,
             cleaning: false,
             latest: None,
+            log_path: sdkm_util::logging::log_file_path().ok().map(|p| p.display().to_string()),
         }
     }
 
@@ -793,6 +796,18 @@ fn advanced_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                     t.diagnostics.adv_open_config_desc,
                     cx.listener(|app, _, _, cx| {
                         app.dispatch(TaskId::OpenConfigPath, cx);
+                    }),
+                    cx,
+                )))
+                .child(div().w(px(136.)).child(action_tile(
+                    "adv-open-log",
+                    IconName::FileText,
+                    t.diagnostics.adv_open_log,
+                    t.diagnostics.adv_open_log_desc,
+                    cx.listener(|app, _, _, cx| {
+                        if let Some(path) = app.diagnostics.log_path.clone() {
+                            app.dispatch(TaskId::OpenFile { path }, cx);
+                        }
                     }),
                     cx,
                 )))

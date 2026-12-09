@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
+use tracing::debug;
 
 /// 单条 size 缓存：字节数 + 采样时的目录 mtime（秒）
 #[derive(Serialize, Deserialize, Default)]
@@ -38,7 +39,17 @@ impl SizeCache {
             Err(_) => return Self::empty(),
         };
         let data = fs::read(&path).unwrap_or_default();
-        let map = serde_json::from_slice::<SizeMap>(&data).unwrap_or_default();
+        // 文件不存在 = 首次运行，静默当空（避免把空读误报成损坏）
+        if data.is_empty() {
+            return Self::empty();
+        }
+        let map = match serde_json::from_slice::<SizeMap>(&data) {
+            Ok(m) => m,
+            Err(e) => {
+                debug!(error = %e, "size cache unreadable, starting empty");
+                SizeMap::default()
+            }
+        };
         SizeCache { map, dirty: false }
     }
 
@@ -106,12 +117,16 @@ impl SizeCache {
         }
         let tmp = path.with_extension("json.tmp");
         let Ok(json) = serde_json::to_vec(&self.map) else {
+            debug!("size cache serialize failed, skipped");
             return;
         };
-        if fs::write(&tmp, &json).is_err() {
+        if let Err(e) = fs::write(&tmp, &json) {
+            debug!(error = %e, "size cache write failed, skipped");
             return;
         }
-        let _ = fs::rename(&tmp, &path);
+        if let Err(e) = fs::rename(&tmp, &path) {
+            debug!(error = %e, "size cache rename failed, skipped");
+        }
     }
 }
 

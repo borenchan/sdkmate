@@ -2,6 +2,7 @@ pub mod builtin;
 pub mod config_helper;
 pub mod consts;
 pub mod diagnostics;
+pub mod logging;
 pub mod macros;
 pub mod path;
 pub mod region;

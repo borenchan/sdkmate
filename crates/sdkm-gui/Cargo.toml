@@ -19,6 +19,7 @@ sdkm-util = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
 anyhow = { workspace = true }
+tracing = { workspace = true }
 # 系统托盘（tray-icon，跨平台；Windows 借 GPUI 主线程消息循环）
 tray-icon = { workspace = true }
 # PNG → RGBA（窗口图标（非 Windows）与托盘图标解码；gpui 本身已依赖 image 0.25）

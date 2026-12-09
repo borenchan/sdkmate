@@ -53,6 +53,13 @@ actions!(
     ]
 );
 
+/// 设置页日志级别选择（payload 携带级别，选中即写 config.toml）
+#[derive(Clone, PartialEq, Eq, Action)]
+#[action(namespace = sdkm_gui, no_json)]
+pub struct SetLogLevel {
+    pub level: String,
+}
+
 /// 轻提示类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -1318,10 +1325,21 @@ impl GuiApp {
                         token,
                         mirror,
                         symlink_dir,
+                        log_level,
                     },
             } => {
-                self.settings
-                    .apply_values(proxy, ssl_verify, timeout, ttl, token, mirror, symlink_dir, window, cx);
+                self.settings.apply_values(
+                    proxy,
+                    ssl_verify,
+                    timeout,
+                    ttl,
+                    token,
+                    mirror,
+                    symlink_dir,
+                    log_level,
+                    window,
+                    cx,
+                );
                 // 仅用户主动点「重新加载」时提示（启动时静默回填）
                 if matches!(id, TaskId::ConfigReload) {
                     let msg = self.lang.settings.toast_reloaded.to_string();
@@ -1471,6 +1489,12 @@ impl GuiApp {
                 id,
                 outcome: TaskOutcome::Done,
             } => {
+                // 日志级别已写盘：回显选中项 + 热切换当前进程订阅器（切换失败静默——配置已生效，下次启动按新级别）
+                if let TaskId::ConfigSetLogLevel { level } = &id {
+                    self.settings.log_level = level.clone();
+                    let _ = sdkm_util::logging::set_level(level);
+                    cx.notify();
+                }
                 self.finish_operation(&id, window, cx);
                 // 成功提示（带 SDK 名/版本，让长时间操作有明确收尾）
                 if let Some(msg) = self.success_message(&id) {
@@ -1726,6 +1750,16 @@ impl gpui_kit::Render for GuiApp {
             }))
             .on_action(cx.listener(|app, _: &SetDefaultDiagnostics, _, cx| {
                 app.set_default_page("diagnostics", cx);
+            }))
+            .on_action(cx.listener(|app, ev: &SetLogLevel, _, cx| {
+                // 选中项在写盘成功后回显；失败保持原值，避免 UI 与实际级别分叉
+                app.dispatch(
+                    TaskId::ConfigSetLogLevel {
+                        level: ev.level.clone(),
+                    },
+                    cx,
+                );
+                cx.notify();
             }))
             .when(!self.needs_init, |el| el.child(self.render_sidebar(cx)))
             .child(

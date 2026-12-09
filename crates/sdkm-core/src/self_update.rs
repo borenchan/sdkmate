@@ -24,6 +24,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tracing::{debug, info, instrument};
 
 /// GitHub releases/latest API（拿 tag_name + assets 下载 URL，单请求）
 const RELEASES_API: &str = "https://api.github.com/repos/borenchan/sdkmate/releases/latest";
@@ -94,12 +95,14 @@ impl InstalledBinaries {
 
 impl SdkManager {
     /// 查询 GitHub 最新版本号（只读：不下载不替换；供检查更新/GUI 复用）
+    #[instrument(skip(self), err(Debug))]
     pub async fn fetch_latest_version_async(&self) -> Result<String> {
         let release = self.fetch_latest_release().await?;
         Ok(strip_v(&release.tag_name).to_string())
     }
 
     /// 回退目标：低于当前版本、且包含所需组合包的最新发布版本（只读，供 GUI 确认弹窗展示）
+    #[instrument(skip(self), err(Debug))]
     pub async fn fetch_previous_version_async(&self) -> Result<String> {
         let release = self.fetch_previous_release().await?;
         Ok(strip_v(&release.tag_name).to_string())
@@ -109,6 +112,7 @@ impl SdkManager {
     async fn fetch_latest_release(&self) -> Result<Release> {
         self.sink.info("checking latest release from GitHub...".to_string());
         let client = build_reqwest_client(&self.config.network)?;
+        info!(url = RELEASES_API, "update check request");
         let mut req = client.get(RELEASES_API).header("Accept", "application/vnd.github+json");
         if let Some(token) = &self.config.network.github_token {
             req = req.header("Authorization", format!("Bearer {}", token));
@@ -128,6 +132,7 @@ impl SdkManager {
     async fn fetch_releases(&self) -> Result<Vec<Release>> {
         self.sink.info("querying GitHub releases...".to_string());
         let client = build_reqwest_client(&self.config.network)?;
+        info!(url = RELEASES_LIST_API, "update rollback query request");
         let mut req = client.get(RELEASES_LIST_API).header("Accept", "application/vnd.github+json");
         if let Some(token) = &self.config.network.github_token {
             req = req.header("Authorization", format!("Bearer {}", token));
@@ -167,6 +172,7 @@ impl SdkManager {
 
     /// 异步自更新核心：查询 → 对齐检查 →（--check 到此为止）下载解压 → 替换验证
     /// 自更新入口（检查 GitHub release → 下载 → 替换 → 验证；runtime 由调用端持有）
+    #[instrument(skip(self), err(Debug), fields(check, rollback))]
     pub async fn update_self_async(&self, check: bool, rollback: bool) -> Result<SelfUpdateOutcome> {
         if check && rollback {
             bail!("`--check` and `--rollback` are mutually exclusive");
@@ -177,6 +183,7 @@ impl SdkManager {
             self.fetch_latest_release().await?
         };
         let target_version = strip_v(&release.tag_name).to_string();
+        info!(current = CURRENT_VERSION, target = %target_version, check, rollback, "self update started");
 
         self.sink.detail(format!("current: v{}", CURRENT_VERSION));
         self.sink.detail(format!("target:  v{}", target_version));
@@ -244,6 +251,7 @@ impl SdkManager {
         )
         .await?;
         pb.finish_with_message("download complete".to_string());
+        info!(asset = %asset_name, "self update download completed");
 
         // ── 解压取包内 .sdkm/ 下的二进制 ──
         if extract_dir.exists() {
@@ -261,6 +269,7 @@ impl SdkManager {
         .await?;
         res?;
         ex_pb.finish_with_message("extraction complete".to_string());
+        info!(dir = %extract_dir.display(), "self update archive extracted");
 
         let new_cli = extract_dir.join(".sdkm").join(cli_bin_name());
         if !new_cli.exists() {
@@ -281,12 +290,17 @@ impl SdkManager {
             pairs.push((gui.clone(), new_gui));
         }
         swap_binaries(&pairs, &target_version)?;
+        info!(target = %target_version, "self update binaries replaced");
 
         // 清理下载/解压临时文件（discard 残留交给下次 clean_leftovers）
         cleanup.armed = false;
-        let _ = fs::remove_file(&archive_path);
+        if let Err(e) = fs::remove_file(&archive_path) {
+            debug!(path = %archive_path.display(), error = %e, "failed to remove self-update archive");
+        }
         let dir = extract_dir.clone();
-        let _ = run_blocking(move || fs::remove_dir_all(dir)).await;
+        if let Err(e) = run_blocking(move || fs::remove_dir_all(dir)).await {
+            debug!(error = %e, "failed to remove self-update extract dir");
+        }
 
         if rollback {
             self.sink.success(format!("sdkm rolled back to v{}", target_version));

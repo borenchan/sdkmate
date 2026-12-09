@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tracing::{debug, info, instrument, warn};
 
 /// 首响应等待上限（connect+TLS+响应头）：connect_timeout 默认 30s，
 /// 黑洞源会把一次尝试拖到 30s，这里统一在发送阶段快速判死
@@ -44,8 +45,10 @@ fn cached_client(slot: &CachedClient, network: &NetworkConfig, gzip: bool) -> Re
     if let Some((f, c)) = guard.as_ref()
         && *f == fp
     {
+        debug!(gzip, "http client cache hit");
         return Ok(c.clone());
     }
+    debug!(gzip, "http client cache miss, building");
     let client = build_client(network, gzip)?;
     *guard = Some((fp, client.clone()));
     Ok(client)
@@ -138,6 +141,7 @@ pub async fn download_with_progress(
     };
 
     // 已有部分则带 Range 请求续传
+    info!(url, resume_from = have, "download request");
     let mut req = client.get(url);
     if have > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={}-", have));
@@ -264,6 +268,12 @@ pub async fn download_with_progress(
 ///
 /// 候选通常指向同一资产（镜像前缀、直连、国内镜像），dest_path 不变：
 /// 切源后靠 Range 续传，不重复下载已完成部分。
+#[instrument(
+    skip(client, candidates, dest_path, pb, sink),
+    err(Debug),
+    level = "debug",
+    fields(candidates = candidates.len(), attempts)
+)]
 pub async fn download_best(
     client: &Client,
     candidates: &[String],
@@ -292,6 +302,7 @@ pub async fn download_best(
         pb.set_message(format!("Source: {}", url_host(url)));
         match download_from_candidate(client, url, dest_path, pb, sink, attempts).await {
             Ok(()) => {
+                debug!(url = %url, "download source succeeded");
                 sink.detail(format!("Downloaded from {}", url_host(url)));
                 return Ok(url.clone());
             }
@@ -304,6 +315,7 @@ pub async fn download_best(
                     .map(|next| format!("; switching to {}", url_host(&candidates[*next])))
                     .unwrap_or_default();
                 sink.warning(format!("Source {host} failed: {e:#}{switch_hint}"));
+                warn!(host = %host, error = %format!("{e:#}"), "download source failed");
                 failed_hosts.push(host);
                 // 4xx/卡死之后可能已有半截文件，续传给下一源；从头失败的源不清文件
             }
@@ -338,11 +350,14 @@ async fn download_from_candidate(
             Err(e) if e.downcast_ref::<NonRetryableHttpError>().is_some() => return Err(e),
             Err(e) if e.downcast_ref::<StalledDownload>().is_some() => return Err(e),
             Err(e) if attempt + 1 >= attempts => return Err(e),
-            Err(e) => sink.warning(format!(
-                "Download attempt #{} failed: {}. Retrying (will resume)...",
-                attempt + 1,
-                e
-            )),
+            Err(e) => {
+                warn!(attempt = attempt + 1, error = %format!("{e:#}"), "download attempt failed, retrying");
+                sink.warning(format!(
+                    "Download attempt #{} failed: {}. Retrying (will resume)...",
+                    attempt + 1,
+                    e
+                ))
+            }
         }
     }
     unreachable!()
@@ -381,6 +396,23 @@ async fn probe_candidates(client: &Client, candidates: &[String]) -> Vec<usize> 
         .filter_map(|(idx, result)| result.ok().map(|elapsed| (idx, elapsed)))
         .collect();
     alive.sort_by_key(|(_, elapsed)| *elapsed);
+    // 探测结论：每个源的测速耗时 + 按耗时升序的最终选择顺序（选源依据可回溯）
+    let summary = alive
+        .iter()
+        .map(|(idx, elapsed)| format!("{}({elapsed:.0?})", url_host(&candidates[*idx])))
+        .collect::<Vec<_>>()
+        .join(" < ");
+    let dead = candidates
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !alive.iter().any(|(a, _)| a == idx))
+        .map(|(_, url)| url_host(url))
+        .collect::<Vec<_>>();
+    if dead.is_empty() {
+        info!(fastest_order = %summary, "download source probe results");
+    } else {
+        info!(fastest_order = %summary, unreachable = %dead.join(", "), "download source probe results");
+    }
     alive.into_iter().map(|(idx, _)| idx).collect()
 }
 

@@ -9,6 +9,7 @@ description.workspace = true
 
 [dependencies]
 sdkm-util = { workspace = true }
+tracing = { workspace = true }
 reqwest = {workspace = true}
 anyhow = { workspace = true}
 serde = { workspace = true }

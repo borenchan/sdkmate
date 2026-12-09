@@ -11,6 +11,9 @@ description.workspace = true
 serde = { workspace = true }
 anyhow = { workspace = true }
 url = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+chrono = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 # 读取用户 Documents 重定向（User Shell Folders\Personal），定位 PowerShell profile；

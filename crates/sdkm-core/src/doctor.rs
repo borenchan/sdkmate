@@ -15,11 +15,13 @@ use crate::manager::SdkManager;
 use crate::shell::check_shell_hook;
 use anyhow::Result;
 use sdkm_util::diagnostics::{os_version, platform_info};
+use sdkm_util::logging::log_file_path;
 use sdkm_util::path::{get_installed_sdks_dir, get_sdkm_config_path, get_sdkm_home};
 use std::env;
 use std::fs;
 use std::path::{MAIN_SEPARATOR, Path};
 use std::process::Command;
+use tracing::instrument;
 
 /// 诊断报告数据（渲染归前端；行的先后顺序即展示顺序，节标题也是 Info 行）
 pub struct DoctorReport {
@@ -43,6 +45,7 @@ pub enum DoctorLevel {
 }
 
 /// 收集完整诊断报告（只读，零输出）
+#[instrument(skip(manager), err(Debug))]
 pub fn collect_doctor_report(manager: &SdkManager) -> Result<DoctorReport> {
     let mut lines = Vec::new();
     section_version_and_platform(&mut lines);
@@ -129,6 +132,19 @@ fn section_paths(config: &SdkmConfig, lines: &mut Vec<DoctorLine>) {
                     ),
                 )),
                 Err(e) => lines.push(line(DoctorLevel::Error, kv_line("config", format!("resolve failed: {e:#}"), W))),
+            }
+            match log_file_path() {
+                Ok(p) => {
+                    let (state, size) = match fs::metadata(&p) {
+                        Ok(meta) => ("exists", format!(", {} KB", meta.len() / 1024)),
+                        Err(_) => ("missing", String::new()),
+                    };
+                    lines.push(line(
+                        DoctorLevel::Detail,
+                        kv_line("log", format!("{} ({state}{size})", p.display()), W),
+                    ));
+                }
+                Err(e) => lines.push(line(DoctorLevel::Error, kv_line("log", format!("resolve failed: {e:#}"), W))),
             }
         }
         Err(e) => lines.push(line(DoctorLevel::Error, kv_line("home", format!("resolve failed: {e:#}"), W))),

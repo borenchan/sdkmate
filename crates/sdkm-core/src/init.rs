@@ -20,6 +20,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tracing::{info, instrument, warn};
 
 /// init 前置检查结果（只读零副作用）：调用端据此组装确认交互文案，确认后执行 init_sdkm
 pub struct InitCheck {
@@ -46,6 +47,7 @@ pub struct InitSummary {
 }
 
 /// 前置检查（只读）：目录检测 + config 存在性，产出确认决策数据（core 零 stdin）
+#[instrument(err(Debug))]
 pub fn check_init_env(force: bool) -> Result<InitCheck> {
     let root_dir = get_sdkm_home()?;
     let config_file = get_sdkm_config_path()?;
@@ -77,6 +79,7 @@ impl SdkManager {
     ///   不可写时 `bail!` 提示 `sdkm config set symlink_dir <可写目录>`。
     ///
     /// 过程消息经 sink 发事件；目录树等结果数据随 InitSummary 返回（装饰归前端）。
+    #[instrument(skip(sink), err(Debug), fields(force))]
     pub fn init_sdkm(sink: Arc<dyn EventSink>, force: bool) -> Result<InitSummary> {
         let check = check_init_env(force)?;
         let root_dir = check.root_dir;
@@ -88,6 +91,7 @@ impl SdkManager {
         }
 
         // ── 开始初始化 ──
+        info!(home = %root_dir.display(), "init: creating store directory");
         sink.step("1/5".to_string(), "Creating store directory".to_string());
         let sdks_dir = get_installed_sdks_dir()?;
         if !sdks_dir.exists() {
@@ -95,6 +99,7 @@ impl SdkManager {
         }
         sink.detail(format!("{} — {}", sdks_dir.display(), DIR_DESC_STORE));
 
+        info!(exe_dir = %root_dir.display(), "init: adding sdkm to PATH");
         sink.step("2/5".to_string(), "Adding sdkm to system PATH".to_string());
         sink.detail(format!("{} — sdkm CLI accessible from any terminal", root_dir.display()));
         let os = OsEnvOperation {};
@@ -107,9 +112,11 @@ impl SdkManager {
         // Unix：profile 只 source 托管 env 文件（PATH/export 本体写在 env 文件里）；
         // 注入失败不阻断 init——用户重启终端后仍可手动 source，或重跑 init 自愈
         if let Err(e) = inject::inject_env_source(sink.as_ref()) {
+            warn!(error = %e, "init: failed to inject env file source line");
             sink.warning(format!("Failed to inject env file source line: {e}"));
         }
 
+        info!(path = %check.config_file.display(), "init: preparing config file");
         sink.step("3/5".to_string(), "Preparing config file".to_string());
         // 首次 init 或 force 重置：写默认 config；非 force 且已存在：保留用户配置不覆盖
         if !config_existed || force {
@@ -117,6 +124,7 @@ impl SdkManager {
         }
         sink.detail(format!("{} — {}", check.config_file.display(), DIR_DESC_CONFIG));
 
+        info!("init: creating symlink directory");
         sink.step("4/5".to_string(), "Creating symlink directory".to_string());
         let config = try_bug!(SdkmConfig::read_from_disk());
         let symlink_dir = try_bug!(config.resolved_symlink_dir());
@@ -130,6 +138,7 @@ impl SdkManager {
         }
         sink.detail(format!("{} — active SDK bin links for PATH resolution", symlink_dir));
 
+        info!("init: injecting shell hook");
         sink.step("5/5".to_string(), "Injecting shell hook".to_string());
         // shell 注入细节在 shell/inject.rs（检测/定位/去重/升级），init 只编排
         inject::inject_shell_hook(sink.as_ref())?;

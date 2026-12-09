@@ -14,11 +14,13 @@ use sdkm_util::sdk::SdkId;
 use sdkm_util::shell::Shell;
 use std::collections::BTreeMap;
 use std::env;
+use tracing::{info, instrument};
 
 impl SdkManager {
     /// 设置项目级版本：写当前目录 `.sdkm.toml`
     ///
     /// 本地已装且模糊匹配成功才写（写精确版本）；未装/匹配失败直接 Err 拒绝写入。
+    #[instrument(skip(self), err(Debug), fields(sdk = %sdk, version_input))]
     pub fn use_project_version(&self, sdk: &SdkId, version_input: &str) -> Result<()> {
         // 校验 SDK 已注册（与 switch/install 同语义）
         self.config.find_sdk_ok(sdk)?;
@@ -27,7 +29,6 @@ impl SdkManager {
 
         // 模糊匹配本地已装版本（与 switch 共用 resolve_installed_version；Err 含未装提示/did-you-mean 建议直接冒泡）
         let resolved = self.resolve_installed_version(sdk, version_input)?.version;
-
         // 父级冲突检测：向上探测已有 .sdkm.toml，命中则 warning（只提示不阻断）
         if let Some(parent_path) = find_parent_config(&cwd) {
             self.sink.warning(format!(
@@ -47,6 +48,7 @@ impl SdkManager {
 
         write_project_config(&cwd, &ProjectConfig { pins })?;
 
+        info!(path = %existing_path.display(), version = %resolved, "project version pinned");
         self.sink
             .info(format!("Pinned `{sdk}` = `{resolved}` in {}", existing_path.display()));
         self.sink
@@ -58,8 +60,10 @@ impl SdkManager {
     ///
     /// 显式操作按 LIFO 顶到 PATH 最前（用户最新意图优先）；之后 hook 以新位置为锚。
     /// **禁 stdout 事件**：返回值由 CLI 层 println 到 stdout 供 eval，诊断走 stderr。
+    #[instrument(skip(self, shell), err(Debug), fields(sdk = %sdk, version_input))]
     pub fn use_session_version(&self, shell: Shell, sdk: &SdkId, version_input: &str) -> Result<String> {
         let resolved = self.resolve_installed_version(sdk, version_input)?.version;
+        info!(version = %resolved, "session version resolved");
         Ok(self.generate_use_script(shell, &sdk.to_string(), &resolved))
     }
 }

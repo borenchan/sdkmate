@@ -11,6 +11,57 @@ use sdkm_util::sdk::SdkId;
 use sdkm_util::{bail_bug, try_bug};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tracing::{debug, info, instrument, warn};
+
+/// 安装阶段（显式标识，mark 按阶段落位，不依赖调用顺序）
+#[derive(Clone, Copy)]
+enum Stage {
+    Download,
+    Extract,
+    Normalize,
+    Verify,
+}
+
+/// 阶段耗时收集器：各阶段结束时记下耗时，收尾一行汇总（避免每个阶段一条日志刷屏）。
+/// 输出格式带单位（如 5.94ms / 1.20s），与 span close 的 time.busy 风格一致。
+#[derive(Default)]
+struct StageTimings {
+    stages: [Option<Duration>; 4],
+}
+
+/// Duration 展示：<10ms 保 2 位小数毫秒；≥10ms 整毫秒；≥10s 用秒（2 位小数）
+fn fmt_dur(d: Duration) -> String {
+    let ms = d.as_secs_f64() * 1000.0;
+    if ms < 10.0 {
+        format!("{ms:.2}ms")
+    } else if ms < 10_000.0 {
+        format!("{ms:.0}ms")
+    } else {
+        format!("{:.2}s", d.as_secs_f64())
+    }
+}
+
+impl StageTimings {
+    /// 记录单阶段耗时（显式阶段标识，跳过/重排不会错位）
+    fn mark(&mut self, stage: Stage, start: &mut Instant, now: Instant) {
+        self.stages[stage as usize] = Some(now.duration_since(*start));
+        *start = now;
+    }
+
+    /// 收尾一行：各阶段耗时 + 总耗时
+    fn summarize(&self, started: Instant) {
+        let d = |v: Option<Duration>| v.map(fmt_dur).unwrap_or_else(|| "-".to_string());
+        info!(
+            download = %d(self.stages[Stage::Download as usize]),
+            extract = %d(self.stages[Stage::Extract as usize]),
+            normalize = %d(self.stages[Stage::Normalize as usize]),
+            verify = %d(self.stages[Stage::Verify as usize]),
+            total = %fmt_dur(started.elapsed()),
+            "install stages timing"
+        );
+    }
+}
 
 use crate::manager::SdkManager;
 use crate::report::ProgressKind;
@@ -27,6 +78,7 @@ impl SdkManager {
     /// 解析安装版本（模糊输入 → 精确版本；网络查询/缓存/主备源）。只读零副作用，
     /// 供调用端展示解析结果并获取用户确认后执行安装；模糊确认在调用端做（core 零 stdin）。
     /// runtime 由调用端持有（CLI/GUI 常驻 runtime 直调）
+    #[instrument(skip(self), err(Debug), fields(sdk = %sdk, version_input))]
     pub async fn resolve_install_version_async(&self, sdk: &SdkId, version_input: &str) -> Result<ResolvedVersion> {
         let sdk_conf = self.config.find_sdk_ok(sdk)?;
         let sdk_name = sdk.to_string();
@@ -120,12 +172,18 @@ impl SdkManager {
 
         // resolve 已完成,先停止 spinner（finish 定格帧也供非 TTY 之外的展示收尾）
         resolve_pb.finish_with_message(format!("✅ Resolved: {} → {}", version_input, resolved.full_version));
+        info!(
+            resolved = %resolved.full_version,
+            fuzzy = resolved.fuzzy_matched,
+            "install version resolved"
+        );
         Ok(resolved)
     }
 
     /// 安装已解析的 SDK 版本（通用主备 + 已装检测 + 下载解压验证清理）。
     /// 版本解析与模糊确认归调用端；执行段保留已装检测自查。
     /// 错误用 ? 传播（用户取消/网络失败不标 BugReport），真正的 bug 在内部用 try_bug!/bail_bug! 精确标记
+    #[instrument(skip(self, resolved), err(Debug), fields(sdk = %sdk, version = %resolved.full_version, auto_switch))]
     pub async fn install_sdk_async(
         &mut self,
         sdk: &SdkId,
@@ -134,6 +192,10 @@ impl SdkManager {
     ) -> Result<()> {
         let sdk_conf = self.config.find_sdk_ok(sdk)?;
         let sdk_name = sdk.to_string();
+        // 安装分阶段耗时：结束时一行汇总（热点路径排障）
+        let started = Instant::now();
+        let mut timings = StageTimings::default();
+        let mut stage_start = started;
 
         // 先清理该 sdk 上次中断的残留，避免旧 sdk.zip/extracted 污染本次
         let sdk_tmp_root = get_sdkm_home()?.join(SDKM_TMP_DIR).join(&sdk_name);
@@ -141,6 +203,7 @@ impl SdkManager {
             // 残留清理可能删大量文件（秒级），走阻塞线程池
             let dir = sdk_tmp_root.clone();
             if let Err(e) = run_blocking(move || fs::remove_dir_all(&dir)).await {
+                warn!(path = %sdk_tmp_root.display(), error = %e, "failed to clean stale tmp");
                 self.sink
                     .warning(format!("failed to clean stale tmp at {}: {}", sdk_tmp_root.display(), e));
             }
@@ -152,6 +215,7 @@ impl SdkManager {
         let store_dir = get_installed_sdks_dir()?;
         let version_dir = store_dir.join(&sdk_name).join(full_version);
         if version_dir.exists() {
+            info!(path = %version_dir.display(), "version already installed");
             self.sink
                 .warning(format!("{} {} is already installed locally.", sdk_name, full_version));
             self.sink.info(format!(
@@ -198,6 +262,8 @@ impl SdkManager {
             download_url,
             candidates.len()
         ));
+        debug!(url = %download_url, candidates = candidates.len(), "download planned");
+        info!(candidates = candidates.len(), "download candidate sources selected");
         // 外层主备策略：有备援（多候选 / 异形态备源）时单次尝试，失败立刻切；
         // 仅当这是最后一个兜底源时才允许 1 次重试
         let primary_attempts = if candidates.len() > 1 || fallback_group.is_some() {
@@ -249,6 +315,9 @@ impl SdkManager {
                     "Primary download failed, trying fallback URL: {}",
                     truncate(&fallback_raw, 80)
                 ));
+                // 备源切换细节记 debug（请求 URL 已由 downloader 在 info 记录），warn 只留错误链
+                debug!(fallback_url = %fallback_raw, "switching to fallback download source");
+                warn!(error = %format!("{err:#}"), "primary download failed, trying fallback");
                 // 主源 bar 显式收尾（停 tick + 清残帧）：句柄仍存活、Drop 兜底不触发，
                 // 不收尾会与备源 bar 双活重绘互相踩踏（终端闪烁，既有缺陷，本次修复）
                 download_pb.finish_and_clear();
@@ -271,6 +340,8 @@ impl SdkManager {
             }
         };
         active_pb.finish_with_message(format!("✅ Downloaded {} {}", sdk_name, full_version));
+        info!(archive = %final_archive_path.display(), "download completed");
+        timings.mark(Stage::Download, &mut stage_start, Instant::now());
         if active_pb.is_cancelled() {
             bail!("install cancelled");
         }
@@ -295,6 +366,8 @@ impl SdkManager {
         .await?;
         try_bug!(res);
         extract_pb.finish_with_message(format!("✅ Extracted {} {}", sdk_name, full_version));
+        info!(dest = %tmp_extracted_path.display(), "archive extracted");
+        timings.mark(Stage::Extract, &mut stage_start, Instant::now());
 
         // ── Phase 7: 验证解压结果 ────────────────────────────────
         if !tmp_extracted_path.exists() {
@@ -315,6 +388,8 @@ impl SdkManager {
         let norm_bin_dir = sdk_conf.bin_dir.clone();
         try_bug!(run_blocking(move || normalize_extracted_dir(&src, &dst, norm_bin_dir.as_deref())).await?);
         move_pb.finish_with_message(format!("📂 Moved to {}", version_dir.display()));
+        info!(path = %version_dir.display(), "install directory normalized");
+        timings.mark(Stage::Normalize, &mut stage_start, Instant::now());
         if move_pb.is_cancelled() {
             remove_dir_blocking(version_dir.clone()).await;
             bail!("install cancelled");
@@ -333,6 +408,8 @@ impl SdkManager {
             bail_bug!("Installation verification failed: {}. Rolled back.", e);
         }
         verify_pb.finish_with_message(format!("✅ Verified {} {}", sdk_name, full_version));
+        info!("install verification passed");
+        timings.mark(Stage::Verify, &mut stage_start, Instant::now());
         if verify_pb.is_cancelled() {
             remove_dir_blocking(version_dir.clone()).await;
             bail!("install cancelled");
@@ -377,11 +454,14 @@ impl SdkManager {
             bail!("install cancelled");
         }
         if auto_switch {
+            info!("auto-switching after install");
             self.sink.info(format!("🔗 Switching {} to {}...", sdk_name, full_version));
             self.switch_sdk_to_version(sdk, full_version)?;
         }
 
         // ── Phase 12: 安装完成 ──────────────────────────────────
+        timings.summarize(started);
+        info!(switched = auto_switch, "install completed");
         if auto_switch {
             self.sink
                 .success(format!("{} {} installed and switched successfully!", sdk_name, full_version));

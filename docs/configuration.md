@@ -15,6 +15,8 @@ sdkm 的配置文件位于可执行文件同目录下的 `config.toml`（home �
 # 顶层：托管环境变量文件（仅 Unix；Windows 走注册表不需要）
 # 默认不写此行 = 跟随 home（<sdkm_home>/sdkm_env.sh | sdkm_env.fish）
 # env_file = "~/.devrc"
+# 顶层：日志级别（off/error/warn/info/debug/trace，默认 info；环境变量 SDKM_LOG 优先）
+log_level = "info"
 
 [network]
 proxy = ""                  # HTTP/HTTPS/SOCKS5 代理 URL，空 = 不使用代理
@@ -43,6 +45,7 @@ extra_paths = []
 |:---|:---|:---:|:---|:---|
 | `symlink_dir` | Path | 是 | `<sdkm_home>/links`（跟随 home） | 符号链接目录，切换 SDK 后各 SDK 的激活入口都在此目录下。**省略/删除 = 跟随 sdkm home**（exe 移到哪 links 就在哪，跨平台一致、用户级可写、绿色便携）；显式设置则用自定义路径（如多用户共享 `/opt/sdkm/links`） |
 | `env_file` | Path | 是 | `<sdkm_home>/sdkm_env.sh` / `sdkm_env.fish`（跟随 home） | **仅 Unix**：sdkm 托管 PATH/环境变量写入的环境文件。profile 里只保留一行 source 该文件。可自定义指向用户自有文件（如 `~/.devrc`），此时 sdkm 只维护 `# >>> sdkm env >>>` / `# <<< sdkm env <<<` 标记块内的内容，块外不动。**自定义文件只适用于单一 shell**（块内是写入时那个 shell 的语法，bash/fish 混用会互相解析失败）；多 shell 用户请保持默认的分 shell 文件。**修改后自动生效**：sdkm 会把旧文件的托管块内容迁移到新文件，并把 profile 里的 source 行重定向到新路径（旧文件保留不删，可自行删除）。设为空串 `""` = 恢复默认（等价 `sdkm config delete env_file`）；必须是文件路径，已存在的目录会被拒绝 |
+| `log_level` | LogLevel | 否 | `info` | 日志级别，取值 `off` / `error` / `warn` / `info` / `debug` / `trace`（大小写不敏感，`warning` 归一化为 `warn`）。环境变量 `SDKM_LOG` 优先于本项；非法值回退 `info`。日志写入 `<sdkm_home>/logs/sdkm.log`，不输出到终端（`env` / `hook` 热路径与 `off` 级别不初始化日志，不产生任何文件）。**磁盘占用有硬上限**：单文件 2 MiB、保留 1 个备份 `sdkm.log.1`，总占用约 4 MiB，超限自动滚动替换，不会无限增长。日志可能包含本地路径、请求 URL 与错误文本，提交 issue 前请自行检查；`github_token`、代理凭据等敏感值不会写入日志 |
 
 ### `[network]` 网络配置
 
@@ -85,6 +88,7 @@ extra_paths = []
 |:---|:---|
 | `symlink_dir` | `symlink_dir` |
 | `env_file` | `env_file` |
+| `log_level` | `log_level` |
 | `network.<field>` | `network.proxy`、`network.cache_ttl_secs` |
 | `sdk.<name>.<field>` | `sdk.java.download_url`、`sdk.node.bin_dir` |
 | `sdk.<name>.extra_vars.<KEY>` | `sdk.java.extra_vars.JAVA_HOME` |
@@ -108,6 +112,7 @@ SDK 字段 `<field>` 取值：`version_url` / `version_fallback_url` / `download
 | `Token` | 非空字符串，**输出脱敏**（仅显示前 4 字符 + `***`） | `network.github_token` |
 | `NonEmptyString` | 非空字符串 | `current_version`、`extra_vars` 值 |
 | `FreeString` | 允许空值，**禁止路径分隔符** `/` `\`；空值表示「二进制在根目录」 | `bin_dir` |
+| `LogLevel` | 白名单 `off/error/warn/info/debug/trace`（大小写不敏感，归一化为小写） | `log_level` |
 
 ## 写入安全
 

@@ -18,6 +18,7 @@ use std::env;
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
+use tracing::debug;
 
 use crate::config::SdkmConfig;
 
@@ -106,10 +107,15 @@ impl HookCache {
             Err(_) => return Self::empty(),
         };
         let data = fs::read(&path).unwrap_or_default();
+        // 文件不存在 = 首次运行，静默当空（避免把空读误报成损坏）
+        if data.is_empty() {
+            return Self::empty();
+        }
         match serde_json::from_slice::<HookMap>(&data) {
             Ok(map) => HookCache { map, dirty: false },
-            Err(_) => {
+            Err(e) => {
                 // 损坏：删文件自愈（size_cache 只当空表，这里按任务书 2.5 显式删）
+                debug!(error = %e, "hook cache corrupted, resetting");
                 let _ = fs::remove_file(&path);
                 Self::empty()
             }
@@ -186,12 +192,16 @@ impl HookCache {
         }
         let tmp = path.with_extension("json.tmp");
         let Ok(json) = serde_json::to_vec(&self.map) else {
+            debug!("hook cache serialize failed, skipped");
             return;
         };
-        if fs::write(&tmp, &json).is_err() {
+        if let Err(e) = fs::write(&tmp, &json) {
+            debug!(error = %e, "hook cache write failed, skipped");
             return;
         }
-        let _ = fs::rename(&tmp, &path);
+        if let Err(e) = fs::rename(&tmp, &path) {
+            debug!(error = %e, "hook cache rename failed, skipped");
+        }
     }
 }
 
