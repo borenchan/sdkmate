@@ -399,7 +399,6 @@ fn core_flow_github_releases_direct_link() {
 /// 标准 A（模板直链）：版本列表 JSON + download_url 模板渲染 → 解压安装
 #[test]
 fn core_flow_template_download() {
-    let zip = minimal_zip();
     let base = serve_routes(vec![
         ("/ver.json", br#"["2.10.0","2.9.0"]"#.to_vec()),
         ("/dist/tool-2.10.0-bin.zip", minimal_zip_at(true)),
