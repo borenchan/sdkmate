@@ -1,4 +1,4 @@
-name: Issue fixed notice
+name: Issue autoclose notice
 
 # issue 被 commit/PR 自动关闭时（timeline closed 事件带 commit_id），sdkmate-bot @ 作者告知。
 # 手动关闭（无 commit_id）与 not_planned 不发评论；措辞按 label 区分 bug/功能。
