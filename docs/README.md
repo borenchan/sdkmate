@@ -23,4 +23,4 @@
 | [development-notes.md](./development-notes.md) | 易变开发注意事项：历史坑、跨层契约与平台约束 |
 | [sdk-onboarding.md](./sdk-onboarding.md) | 新增内置 SDK 的准入门槛与实现路径 |
 
-> 维护约定：易变内容写 [development-notes.md](./development-notes.md)，不要往 `CLAUDE.md` 追加；目录按读者分组，但文件保持平铺，避免断链。
+> 维护约定：易变内容写 [development-notes.md](./development-notes.md)，不要往 `AGENTS.md` 追加；目录按读者分组，但文件保持平铺，避免断链。

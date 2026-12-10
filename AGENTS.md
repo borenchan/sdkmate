@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI coding agents (Claude Code, Codex, Cursor, etc.) when working with code in this repository.
 
 ## 项目概述
 
@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 开工前必读（文档索引）
 
-`CLAUDE.md` 只保留稳定的项目约定；易变内容一律在 `docs/`，按任务查阅：
+`AGENTS.md` 只保留稳定的项目约定；易变内容一律在 `docs/`，按任务查阅：
 
 | 内容 | 文档 |
 |:---|:---|
@@ -29,7 +29,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 只碰与任务相关的文件；一个 PR 只做一件事，不夹带重构/格式化。
 - 手动验证一律 `SDKM_HOME=<临时目录>`；禁止在真实 home 执行 `init`/`switch`/`uninstall`（会写注册表/PATH/shell profile）。
 - **贡献者不改**根 `Cargo.toml` 版本号、`.github/workflows/`、tag/release；发版由维护者执行。
-- **本文件保持稳定**：新的开发注意事项写 `docs/development-notes.md`，不要往 `CLAUDE.md` 追加。
+- **本文件保持稳定**：新的开发注意事项写 `docs/development-notes.md`，不要往 `AGENTS.md` 追加。
 
 ## 构建与开发命令
 

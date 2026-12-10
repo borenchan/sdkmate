@@ -86,7 +86,7 @@ docs: clarify claim workflow
    - 不要修改根 `Cargo.toml` 的版本号（发版由维护者控制，改版本号会触发发版流程）
    - 不要修改 `.github/workflows/`（CI 与发版链由维护者维护）
 9. **文档克制**：sdkm 内置 SDK 是 40+ 的统一注册表（只是下载逻辑不同），新增普通内置条目不需要在 README / 文档里单独开段落——除非有特别注意事项（本地管理、特殊布局、外部依赖）。文档从读者视角写，不从「本次改了什么」视角写
-10. **`CLAUDE.md` 保持稳定**：它只放长期不变的 agent 约定与文档索引；易变开发注意事项写 `docs/development-notes.md`，架构/命令/构建细节写 `docs/development.md`，不要往 `CLAUDE.md` 追加临时说明。确需修改 `CLAUDE.md` 时在 PR 描述里说明原因。
+10. **`AGENTS.md` 保持稳定**：它只放长期不变的 agent 约定与文档索引；易变开发注意事项写 `docs/development-notes.md`，架构/命令/构建细节写 `docs/development.md`，不要往 `AGENTS.md` 追加临时说明。确需修改 `AGENTS.md` 时在 PR 描述里说明原因。
 
 ## Review 与合并
 
