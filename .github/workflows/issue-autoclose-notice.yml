@@ -31,8 +31,9 @@ jobs:
         run: |
           set -euo pipefail
           # 最后一个带 commit_id 的 closed 事件；没有 = 手动关闭，静默跳过
+          # （gh 的 --slurp 与 --jq 互斥，slurp 合并分页后管道给 jq）
           commit=$(gh api "repos/${REPO}/issues/${ISSUE}/timeline" --paginate --slurp \
-            --jq '[.[][] | select(.event=="closed" and .commit_id != null)] | last | .commit_id // empty')
+            | jq -r '[.[][] | select(.event=="closed" and .commit_id != null)] | last | .commit_id // empty')
           if [ -z "$commit" ]; then
             echo "closed manually, skip"
             exit 0
