@@ -1,7 +1,8 @@
 use crate::config::NetworkConfig;
+use crate::i18n;
 use crate::probe::{probe_parallel, url_host};
-use crate::report::{EventSink, ProgressHandle};
-use anyhow::{Context, Result, bail};
+use crate::report::{EventSink, ProgressHandle, err, lctx};
+use anyhow::Result;
 use reqwest::Client;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -39,7 +40,7 @@ fn network_fingerprint(network: &NetworkConfig) -> u64 {
     h.finish()
 }
 
-fn cached_client(slot: &CachedClient, network: &NetworkConfig, gzip: bool) -> Result<Client> {
+fn cached_client(slot: &CachedClient, network: &NetworkConfig, gzip: bool, locale: i18n::Locale) -> Result<Client> {
     let mut guard = slot.get_or_init(Default::default).lock().unwrap();
     let fp = network_fingerprint(network);
     if let Some((f, c)) = guard.as_ref()
@@ -49,7 +50,7 @@ fn cached_client(slot: &CachedClient, network: &NetworkConfig, gzip: bool) -> Re
         return Ok(c.clone());
     }
     debug!(gzip, "http client cache miss, building");
-    let client = build_client(network, gzip)?;
+    let client = build_client(network, gzip, locale)?;
     *guard = Some((fp, client.clone()));
     Ok(client)
 }
@@ -58,8 +59,8 @@ fn cached_client(slot: &CachedClient, network: &NetworkConfig, gzip: bool) -> Re
 /// User-Agent is required by GitHub API.
 /// 注意：github_token 不在此全局注入（避免镜像开启时把 token 发给第三方代理），
 /// 由各 GH API 请求点自行添加 Authorization header（github_api_headers 或请求级 header）。
-pub fn build_reqwest_client(network: &NetworkConfig) -> Result<Client> {
-    cached_client(&API_CLIENT, network, true)
+pub fn build_reqwest_client(network: &NetworkConfig, locale: i18n::Locale) -> Result<Client> {
+    cached_client(&API_CLIENT, network, true, locale)
 }
 
 /// 下载专用 client：禁 gzip。dl.google.com 等服务器对 Accept-Encoding: gzip 会真压缩，
@@ -67,11 +68,11 @@ pub fn build_reqwest_client(network: &NetworkConfig) -> Result<Client> {
 /// 注意 reqwest 启用 gzip feature 后 client 默认就发 Accept-Encoding: gzip，
 /// 仅"不调用 .gzip(true)"无效，必须显式 .no_gzip()。
 /// 下载物本就是 zip/tar.gz，gzip 传输仅省 ~1.5% 还白耗 CPU；API 类小请求继续用 build_reqwest_client。
-pub fn build_download_client(network: &NetworkConfig) -> Result<Client> {
-    cached_client(&DOWNLOAD_CLIENT, network, false)
+pub fn build_download_client(network: &NetworkConfig, locale: i18n::Locale) -> Result<Client> {
+    cached_client(&DOWNLOAD_CLIENT, network, false, locale)
 }
 
-fn build_client(network: &NetworkConfig, gzip: bool) -> Result<Client> {
+fn build_client(network: &NetworkConfig, gzip: bool, locale: i18n::Locale) -> Result<Client> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(network.connect_timeout as u64))
         .redirect(reqwest::redirect::Policy::limited(10))
@@ -86,7 +87,7 @@ fn build_client(network: &NetworkConfig, gzip: bool) -> Result<Client> {
     }
 
     if let Some(proxy_url) = &network.proxy {
-        let proxy = reqwest::Proxy::all(proxy_url).context(format!("Invalid proxy URL: {}", proxy_url))?;
+        let proxy = lctx(reqwest::Proxy::all(proxy_url), i18n::invalid_proxy(proxy_url), locale)?;
         builder = builder.proxy(proxy);
     }
 
@@ -94,7 +95,7 @@ fn build_client(network: &NetworkConfig, gzip: bool) -> Result<Client> {
         builder = builder.danger_accept_invalid_certs(true);
     }
 
-    builder.build().context("Failed to build reqwest client")
+    lctx(builder.build(), i18n::build_client_failed(), locale)
 }
 
 /// 确定性 HTTP 失败（4xx 非限流类）：同一 URL 重试无意义，`download_with_retry` 直接放弃让备源接手
@@ -134,6 +135,7 @@ pub async fn download_with_progress(
     pb: &dyn ProgressHandle,
     sink: &dyn EventSink,
 ) -> Result<()> {
+    let locale = sink.locale();
     // 断点续传：检查已下载部分文件大小
     let have: u64 = match tokio::fs::metadata(dest_path).await {
         Ok(m) => m.len(),
@@ -148,13 +150,11 @@ pub async fn download_with_progress(
     }
     // 首响应单独限时：connect_timeout 只管 TCP 建连，TLS/等待响应头仍可能长时间无进展
     let mut resp = match tokio::time::timeout(FIRST_RESPONSE_TIMEOUT, req.send()).await {
-        Ok(r) => r.context(format!("Failed to start download from {}", url))?,
+        Ok(r) => lctx(r, i18n::download_start_failed(url), locale)?,
         Err(_) => {
-            return Err(anyhow::Error::new(StalledDownload(format!(
-                "No response within {}s from {}",
-                FIRST_RESPONSE_TIMEOUT.as_secs(),
-                url
-            ))));
+            return Err(anyhow::Error::new(StalledDownload(
+                i18n::no_response_first(FIRST_RESPONSE_TIMEOUT.as_secs(), url).at(locale),
+            )));
         }
     };
 
@@ -162,7 +162,7 @@ pub async fn download_with_progress(
     // 206 = 服务器支持续传；200 = 不支持 Range 或无部分文件，从头下
     let resume = status == reqwest::StatusCode::PARTIAL_CONTENT;
     if !resume && !status.is_success() {
-        let msg = format!("Download failed: HTTP {} from {}", status, url);
+        let msg = i18n::download_http_failed(&status.to_string(), url).at(locale);
         // 4xx（除限流/超时类）是确定性失败：重试同一 URL 不会变好，直接交给备源
         // （典型场景：dlcdn 只有当前版本，装历史版本会 404 → 立即回退 archive）
         if status.is_client_error()
@@ -171,7 +171,7 @@ pub async fn download_with_progress(
         {
             return Err(anyhow::Error::new(NonRetryableHttpError(msg)));
         }
-        bail!(msg);
+        return Err(anyhow::anyhow!(msg));
     }
 
     // 206 时 Content-Length 是剩余字节数，总大小 = have + remaining；200 时是总大小
@@ -181,28 +181,32 @@ pub async fn download_with_progress(
         pb.set_length(total_size);
     }
 
-    let parent_dir = dest_path.parent().context("Download destination has no parent directory")?;
-    tokio::fs::create_dir_all(parent_dir)
-        .await
-        .context("Failed to create download destination directory")?;
+    let parent_dir = lctx(dest_path.parent(), i18n::download_dest_no_parent(), locale)?;
+    lctx(
+        tokio::fs::create_dir_all(parent_dir).await,
+        i18n::download_dest_create_failed(),
+        locale,
+    )?;
 
     // 续传：append 打开（保留已有内容）；从头：create 覆盖
     let file = if resume {
         if have > 0 {
-            sink.detail(format!("Resuming download: {} already downloaded", human_bytes(have)));
+            sink.detail_msg(i18n::resuming(&human_bytes(have)));
         }
-        tokio::fs::OpenOptions::new()
-            .append(true)
-            .open(dest_path)
-            .await
-            .context("Failed to open partial file for resume")?
+        lctx(
+            tokio::fs::OpenOptions::new().append(true).open(dest_path).await,
+            i18n::open_partial_failed(),
+            locale,
+        )?
     } else {
         if have > 0 {
-            sink.detail("Server doesn't support resume, restarting download".to_string());
+            sink.detail_msg(i18n::resume_unsupported());
         }
-        tokio::fs::File::create(dest_path)
-            .await
-            .context("Failed to create download file")?
+        lctx(
+            tokio::fs::File::create(dest_path).await,
+            i18n::create_download_file_failed(),
+            locale,
+        )?
     };
     // 128KB 写缓冲：攒满再 flush，减少写盘系统调用次数（reqwest chunk 通常 8-16KB，否则每块一次 syscall）
     let mut writer = tokio::io::BufWriter::with_capacity(128 * 1024, file);
@@ -219,44 +223,39 @@ pub async fn download_with_progress(
     loop {
         let wait = if first { FIRST_CHUNK_TIMEOUT } else { STALL_TIMEOUT };
         let chunk = match tokio::time::timeout(wait, resp.chunk()).await {
-            Ok(chunk) => chunk.context("Error reading download stream")?,
+            Ok(chunk) => lctx(chunk, i18n::read_stream_failed(), locale)?,
             Err(_) => {
-                return Err(anyhow::Error::new(StalledDownload(format!(
-                    "Download stalled: no data for {}s from {}",
-                    wait.as_secs(),
-                    url
-                ))));
+                return Err(anyhow::Error::new(StalledDownload(
+                    i18n::download_stalled(wait.as_secs(), url).at(locale),
+                )));
             }
         };
         let Some(chunk) = chunk else { break };
         first = false;
         if pb.is_cancelled() {
-            bail!("install cancelled");
+            return Err(err(i18n::install_cancelled(), locale));
         }
         pb.inc(chunk.len() as u64);
-        tokio::io::AsyncWriteExt::write_all(&mut writer, &chunk)
-            .await
-            .context("Error writing download chunk to file")?;
+        lctx(
+            tokio::io::AsyncWriteExt::write_all(&mut writer, &chunk).await,
+            i18n::write_chunk_failed(),
+            locale,
+        )?;
 
         // 低速窗口：60s 内累计不足 300KB 判为假活连接（正常慢速源仍可通过）
         win_bytes += chunk.len() as u64;
         if win_start.elapsed() >= LOW_SPEED_WINDOW {
             if win_bytes < LOW_SPEED_MIN_BYTES {
-                return Err(anyhow::Error::new(StalledDownload(format!(
-                    "Download too slow: {} in {}s from {}",
-                    human_bytes(win_bytes),
-                    LOW_SPEED_WINDOW.as_secs(),
-                    url
-                ))));
+                return Err(anyhow::Error::new(StalledDownload(
+                    i18n::download_too_slow(&human_bytes(win_bytes), LOW_SPEED_WINDOW.as_secs(), url).at(locale),
+                )));
             }
             win_start = Instant::now();
             win_bytes = 0;
         }
     }
 
-    tokio::io::AsyncWriteExt::flush(&mut writer)
-        .await
-        .context("Error flushing download file")?;
+    lctx(tokio::io::AsyncWriteExt::flush(&mut writer).await, i18n::flush_failed(), locale)?;
 
     Ok(())
 }
@@ -297,35 +296,32 @@ pub async fn download_best(
     }
 
     let mut failed_hosts: Vec<String> = Vec::new();
+    let locale = sink.locale();
     for (pos, idx) in order.iter().enumerate() {
         let url = &candidates[*idx];
-        pb.set_message(format!("Source: {}", url_host(url)));
+        pb.set_message(i18n::source_progress(&url_host(url)).at(locale));
         match download_from_candidate(client, url, dest_path, pb, sink, attempts).await {
             Ok(()) => {
                 debug!(url = %url, "download source succeeded");
-                sink.detail(format!("Downloaded from {}", url_host(url)));
+                sink.detail_msg(i18n::downloaded_from(&url_host(url)));
                 return Ok(url.clone());
             }
             Err(e) => {
                 let host = url_host(url);
                 // 失败与切换合并为一条告警；末尾汇总只列失败源，
                 // 避免同一段错误在"逐源告警 + 最终错误"里打印两遍
-                let switch_hint = order
-                    .get(pos + 1)
-                    .map(|next| format!("; switching to {}", url_host(&candidates[*next])))
-                    .unwrap_or_default();
-                sink.warning(format!("Source {host} failed: {e:#}{switch_hint}"));
+                let next = order.get(pos + 1).map(|next| url_host(&candidates[*next]));
+                sink.warning_msg(i18n::source_failed_switch(&host, &format!("{e:#}"), next.as_deref()));
                 warn!(host = %host, error = %format!("{e:#}"), "download source failed");
                 failed_hosts.push(host);
                 // 4xx/卡死之后可能已有半截文件，续传给下一源；从头失败的源不清文件
             }
         }
     }
-    bail!(
-        "All {} download sources failed: {}",
-        failed_hosts.len(),
-        failed_hosts.join(", ")
-    );
+    Err(err(
+        i18n::all_sources_failed(failed_hosts.len(), &failed_hosts.join(", ")),
+        locale,
+    ))
 }
 
 /// 单候选源下载：`attempts` 次机会；卡死/4xx 立即返回让上层切源
@@ -339,10 +335,10 @@ async fn download_from_candidate(
 ) -> Result<()> {
     for attempt in 0..attempts {
         if pb.is_cancelled() {
-            bail!("install cancelled");
+            return Err(err(i18n::install_cancelled(), sink.locale()));
         }
         if attempt > 0 {
-            pb.set_message(format!("Retry #{} from {}...", attempt, url_host(url)));
+            pb.set_message(i18n::retry_progress(attempt, &url_host(url)).at(sink.locale()));
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         match download_with_progress(client, url, dest_path, pb, sink).await {
@@ -352,11 +348,7 @@ async fn download_from_candidate(
             Err(e) if attempt + 1 >= attempts => return Err(e),
             Err(e) => {
                 warn!(attempt = attempt + 1, error = %format!("{e:#}"), "download attempt failed, retrying");
-                sink.warning(format!(
-                    "Download attempt #{} failed: {}. Retrying (will resume)...",
-                    attempt + 1,
-                    e
-                ))
+                sink.warning_msg(i18n::attempt_failed_retry(attempt + 1, &e.to_string()))
             }
         }
     }

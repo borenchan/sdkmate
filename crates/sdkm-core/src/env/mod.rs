@@ -1,3 +1,4 @@
+use crate::i18n::{self, Locale};
 use crate::report::{CoreEvent, EventSink};
 use anyhow::Result;
 use std::collections::HashMap;
@@ -27,20 +28,18 @@ pub enum EnvAction {
 
 impl EnvAction {
     /// 动作 → 过程事件（文案归 core，渲染样式归前端）
-    pub fn to_event(&self) -> CoreEvent {
+    pub fn to_event(&self, locale: Locale) -> CoreEvent {
         match self {
-            EnvAction::EnvSet { key, value } => {
-                CoreEvent::Info(format!("success set env key:`{key}` value:`{value}` !"))
-            }
-            EnvAction::EnvRestored { key, value } => CoreEvent::Info(format!("restored env `{key}` to `{value}`")),
-            EnvAction::EnvMissing { key } => CoreEvent::Warning(format!("env `{key}` does not exist, skip unset")),
-            EnvAction::EnvRemoved { key } => CoreEvent::Detail(format!("removed env `{key}`")),
-            EnvAction::PathExists { path } => CoreEvent::Warning(format!("path exists. sdk_path: {path}")),
-            EnvAction::PathAdded { path } => CoreEvent::Info(format!("success add `{path}` to path!")),
-            EnvAction::PathRemoved { path } => CoreEvent::Detail(format!("removed `{path}` from PATH")),
-            EnvAction::EnvFileRemoved { path } => CoreEvent::Detail(format!("removed env file `{path}`")),
+            EnvAction::EnvSet { key, value } => CoreEvent::Info(i18n::env_set(key, value).at(locale)),
+            EnvAction::EnvRestored { key, value } => CoreEvent::Info(i18n::env_restored(key, value).at(locale)),
+            EnvAction::EnvMissing { key } => CoreEvent::Warning(i18n::env_missing(key).at(locale)),
+            EnvAction::EnvRemoved { key } => CoreEvent::Detail(i18n::env_removed(key).at(locale)),
+            EnvAction::PathExists { path } => CoreEvent::Warning(i18n::path_exists(path).at(locale)),
+            EnvAction::PathAdded { path } => CoreEvent::Info(i18n::path_added(path).at(locale)),
+            EnvAction::PathRemoved { path } => CoreEvent::Detail(i18n::path_removed(path).at(locale)),
+            EnvAction::EnvFileRemoved { path } => CoreEvent::Detail(i18n::env_file_removed(path).at(locale)),
             EnvAction::LegacySwept { path, removed } => {
-                CoreEvent::Detail(format!("removed {removed} legacy sdkm line(s) from `{path}`"))
+                CoreEvent::Detail(i18n::legacy_swept(path, *removed).at(locale))
             }
         }
     }
@@ -49,7 +48,7 @@ impl EnvAction {
 /// 把动作清单按序发为事件（manager 调用处统一经此转换，EnvOperation 不感知 UI）
 pub fn report_env_actions(sink: &dyn EventSink, actions: &[EnvAction]) {
     for action in actions {
-        sink.emit(action.to_event());
+        sink.emit(action.to_event(sink.locale()));
     }
 }
 

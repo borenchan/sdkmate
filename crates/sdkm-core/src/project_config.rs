@@ -4,7 +4,9 @@
 //! （返空配置，不阻断 shell hook）。写（user action）：只写当前目录；父级覆盖关系
 //! 由调用方经 [`find_parent_config`] 探测后自行提示（core 零输出）。原子写（tmp+rename）。
 
-use anyhow::{Context, Result};
+use crate::i18n;
+use crate::report::lctx;
+use anyhow::Result;
 use sdkm_util::consts::PROJECT_CONFIG_FILE_NAME;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -25,7 +27,7 @@ pub struct ProjectConfig {
 /// 记录已访问路径防符号链接环。返回 (配置文件路径, 解析结果)；到根未找到返 None。
 /// 文件存在但格式错误 → 返回 (路径, 空配置)（静默降级，不阻断 hook）。
 pub fn find_project_config() -> Result<Option<(PathBuf, ProjectConfig)>> {
-    let mut dir = env::current_dir().context("cannot get current directory")?;
+    let mut dir = lctx(env::current_dir(), i18n::current_dir_failed(), i18n::context_locale())?;
     let mut visited: Vec<PathBuf> = Vec::new();
 
     loop {
@@ -62,16 +64,24 @@ pub fn read_project_config(path: &Path) -> ProjectConfig {
 pub fn write_project_config(dir: &Path, cfg: &ProjectConfig) -> Result<()> {
     let config_path = dir.join(PROJECT_CONFIG_FILE_NAME);
 
-    let content = toml::to_string_pretty(cfg).context("Failed to serialize project config to TOML")?;
+    let content = lctx(
+        toml::to_string_pretty(cfg),
+        i18n::project_serialize_failed(),
+        i18n::context_locale(),
+    )?;
 
     // 原子写：临时文件 + rename（照搬 config.toml 的写入策略）
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let tmp_name = format!("{}.tmp.{:016x}", PROJECT_CONFIG_FILE_NAME, ts & 0xFFFFFFFFFFFFFFFF);
     let tmp_path = dir.join(&tmp_name);
-    fs::write(&tmp_path, &content).context("Failed to write temporary project config")?;
+    lctx(
+        fs::write(&tmp_path, &content),
+        i18n::project_tmp_write_failed(),
+        i18n::context_locale(),
+    )?;
     if let Err(e) = fs::rename(&tmp_path, &config_path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(e).context("Failed to rename temporary project config to final path");
+        return Err(anyhow::anyhow!(e).context(i18n::project_rename_failed().at(i18n::context_locale())));
     }
     Ok(())
 }

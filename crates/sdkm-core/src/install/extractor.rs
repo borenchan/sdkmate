@@ -1,5 +1,6 @@
-use crate::report::ProgressHandle;
-use anyhow::{Context, Result, bail};
+use crate::i18n;
+use crate::report::{ProgressHandle, err, lctx};
+use anyhow::Result;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -11,12 +12,13 @@ use xz_native::compat::read::XzDecoder;
 /// - .tar.gz → 使用 flate2 + tar crate，spinner 动画（gzip 流不支持 Seek，无法手动迭代文件）
 /// - .tar.xz → 使用 xz-native + tar crate，spinner 动画（xz 流同样不支持 Seek）
 pub fn extract_archive(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) -> Result<()> {
+    let locale = i18n::context_locale();
     if pb.is_cancelled() {
-        bail!("install cancelled");
+        return Err(err(i18n::install_cancelled(), locale));
     }
     let ext = archive_path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
-    fs::create_dir_all(dest_dir).context("Failed to create extraction directory")?;
+    lctx(fs::create_dir_all(dest_dir), i18n::extract_dir_create_failed(), locale)?;
 
     if ext == "zip"
         || archive_path
@@ -38,19 +40,20 @@ pub fn extract_archive(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHa
     {
         extract_tar_xz(archive_path, dest_dir, pb)
     } else {
-        bail!(
-            "Unsupported archive format: {}. Only .zip, .tar.gz and .tar.xz are supported.",
-            archive_path.display()
-        )
+        Err(err(i18n::unsupported_archive(&archive_path.display().to_string()), locale))
     }
 }
 
 /// 解压 .zip 文件，逐文件更新进度条
 fn extract_zip(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) -> Result<()> {
-    let file =
-        fs::File::open(archive_path).context(format!("Failed to open zip archive: {}", archive_path.display()))?;
+    let locale = i18n::context_locale();
+    let file = lctx(
+        fs::File::open(archive_path),
+        i18n::open_archive_failed("zip", &archive_path.display().to_string()),
+        locale,
+    )?;
 
-    let mut archive = zip::ZipArchive::new(file).context("Failed to read zip archive")?;
+    let mut archive = lctx(zip::ZipArchive::new(file), i18n::read_zip_failed(), locale)?;
 
     // zip 支持随机访问，可以预知文件总数
     let total = archive.len() as u64;
@@ -58,11 +61,11 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) ->
 
     for i in 0..archive.len() {
         if pb.is_cancelled() {
-            bail!("install cancelled");
+            return Err(err(i18n::install_cancelled(), locale));
         }
-        let mut entry = archive.by_index(i).context(format!("Failed to read zip entry #{}", i))?;
+        let mut entry = lctx(archive.by_index(i), i18n::read_zip_entry_failed(i), locale)?;
 
-        let entry_path = entry.enclosed_name().context(format!("Invalid zip entry path at #{}", i))?;
+        let entry_path = lctx(entry.enclosed_name(), i18n::invalid_zip_entry_path(i), locale)?;
 
         let out_path = dest_dir.join(entry_path);
 
@@ -71,16 +74,29 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) ->
         if is_symlink {
             extract_zip_symlink(&mut entry, &out_path, dest_dir, i)?;
         } else if entry.is_dir() {
-            fs::create_dir_all(&out_path).context(format!("Failed to create directory: {}", out_path.display()))?;
+            lctx(
+                fs::create_dir_all(&out_path),
+                i18n::create_dir_failed(&out_path.display().to_string()),
+                locale,
+            )?;
         } else {
             if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent)
-                    .context(format!("Failed to create parent directory: {}", parent.display()))?;
+                lctx(
+                    fs::create_dir_all(parent),
+                    i18n::create_parent_failed(&parent.display().to_string()),
+                    locale,
+                )?;
             }
-            let mut out_file =
-                fs::File::create(&out_path).context(format!("Failed to create file: {}", out_path.display()))?;
-            io::copy(&mut entry, &mut out_file)
-                .context(format!("Failed to write zip entry to: {}", out_path.display()))?;
+            let mut out_file = lctx(
+                fs::File::create(&out_path),
+                i18n::create_file_failed(&out_path.display().to_string()),
+                locale,
+            )?;
+            lctx(
+                io::copy(&mut entry, &mut out_file),
+                i18n::write_zip_entry_failed(&out_path.display().to_string()),
+                locale,
+            )?;
             drop(out_file);
 
             // 恢复 zip entry 记录的 Unix 权限位（bun/deno 等 mac/Linux zip 分发的可执行文件
@@ -88,8 +104,11 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) ->
             #[cfg(unix)]
             if let Some(mode) = entry.unix_mode() {
                 use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&out_path, fs::Permissions::from_mode(mode & 0o7777))
-                    .context(format!("Failed to restore permissions on {}", out_path.display()))?;
+                lctx(
+                    fs::set_permissions(&out_path, fs::Permissions::from_mode(mode & 0o7777)),
+                    i18n::restore_permissions_failed(&out_path.display().to_string()),
+                    locale,
+                )?;
             }
         }
 
@@ -110,47 +129,57 @@ fn extract_zip_symlink(
     index: usize,
 ) -> Result<()> {
     const MAX_LINK_TARGET: u64 = 8192;
+    let locale = i18n::context_locale();
 
     if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent).context(format!("Failed to create parent directory: {}", parent.display()))?;
+        lctx(
+            fs::create_dir_all(parent),
+            i18n::create_parent_failed(&parent.display().to_string()),
+            locale,
+        )?;
     }
 
     let mut target = Vec::new();
-    entry
-        .take(MAX_LINK_TARGET)
-        .read_to_end(&mut target)
-        .context(format!("Failed to read zip symlink target at #{}", index))?;
+    lctx(
+        entry.take(MAX_LINK_TARGET).read_to_end(&mut target),
+        i18n::read_zip_symlink_target_failed(index),
+        locale,
+    )?;
     if target.len() as u64 == MAX_LINK_TARGET {
-        bail!("zip symlink target too long at entry #{} ({})", index, out_path.display());
+        return Err(err(
+            i18n::zip_symlink_target_too_long(index, &out_path.display().to_string()),
+            locale,
+        ));
     }
-    let target = String::from_utf8(target).context(format!("zip symlink target is not UTF-8 at #{}", index))?;
+    let target = lctx(String::from_utf8(target), i18n::zip_symlink_not_utf8(index), locale)?;
 
     // 防止恶意归档用 `../` 或绝对路径把后续写入带出解压目录。
     let resolved_target = normalize_link_path(&out_path.parent().unwrap_or(dest_dir).join(&target));
     if target.is_empty() || !resolved_target.starts_with(dest_dir) {
-        bail!(
-            "zip symlink entry escapes extraction directory at #{}: {} -> {}",
-            index,
-            out_path.display(),
-            target
-        );
+        return Err(err(
+            i18n::zip_symlink_escapes(index, &out_path.display().to_string(), &target),
+            locale,
+        ));
     }
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
 
-        symlink(&target, out_path).context(format!("Failed to create symlink {} -> {}", out_path.display(), target))?;
+        lctx(
+            symlink(&target, out_path),
+            i18n::create_symlink_failed(&out_path.display().to_string(), &target),
+            locale,
+        )?;
         Ok(())
     }
 
     #[cfg(not(unix))]
     {
-        bail!(
-            "zip symlink entry is not supported on this platform: {} -> {}",
-            out_path.display(),
-            target
-        );
+        Err(err(
+            i18n::zip_symlink_unsupported_platform(&out_path.display().to_string(), &target),
+            locale,
+        ))
     }
 }
 
@@ -172,18 +201,22 @@ fn normalize_link_path(path: &Path) -> PathBuf {
 /// 注意：gzip 解码流不支持 Seek，无法使用 tar::Archive::entries() 手动迭代
 /// 只能使用 archive.unpack() 整体解压，进度由外部 spinner 动画表示
 fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) -> Result<()> {
+    let locale = i18n::context_locale();
     if pb.is_cancelled() {
-        bail!("install cancelled");
+        return Err(err(i18n::install_cancelled(), locale));
     }
-    let file =
-        fs::File::open(archive_path).context(format!("Failed to open tar.gz archive: {}", archive_path.display()))?;
+    let file = lctx(
+        fs::File::open(archive_path),
+        i18n::open_archive_failed("tar.gz", &archive_path.display().to_string()),
+        locale,
+    )?;
 
     let gz_decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(gz_decoder);
 
-    archive.unpack(dest_dir).context("Failed to extract tar.gz archive")?;
+    lctx(archive.unpack(dest_dir), i18n::extract_archive_failed("tar.gz"), locale)?;
     if pb.is_cancelled() {
-        bail!("install cancelled");
+        return Err(err(i18n::install_cancelled(), locale));
     }
 
     Ok(())
@@ -191,18 +224,22 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle)
 
 /// 解压 .tar.xz 文件（流式解压，与 tar.gz 一样由外部 spinner 表示进度）
 fn extract_tar_xz(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle) -> Result<()> {
+    let locale = i18n::context_locale();
     if pb.is_cancelled() {
-        bail!("install cancelled");
+        return Err(err(i18n::install_cancelled(), locale));
     }
-    let file =
-        fs::File::open(archive_path).context(format!("Failed to open tar.xz archive: {}", archive_path.display()))?;
+    let file = lctx(
+        fs::File::open(archive_path),
+        i18n::open_archive_failed("tar.xz", &archive_path.display().to_string()),
+        locale,
+    )?;
 
     let xz_decoder = XzDecoder::new(file);
     let mut archive = tar::Archive::new(xz_decoder);
 
-    archive.unpack(dest_dir).context("Failed to extract tar.xz archive")?;
+    lctx(archive.unpack(dest_dir), i18n::extract_archive_failed("tar.xz"), locale)?;
     if pb.is_cancelled() {
-        bail!("install cancelled");
+        return Err(err(i18n::install_cancelled(), locale));
     }
 
     Ok(())
@@ -216,10 +253,12 @@ fn extract_tar_xz(archive_path: &Path, dest_dir: &Path, pb: &dyn ProgressHandle)
 ///
 /// 使用 move_dir 而非直接 fs::rename，确保跨卷/父目录不存在时也能成功
 pub fn normalize_extracted_dir(extracted_dir: &Path, target_dir: &Path, bin_dir: Option<&str>) -> Result<()> {
-    let entries: Vec<fs::DirEntry> = fs::read_dir(extracted_dir)
-        .context("Failed to read extracted directory")?
-        .collect::<io::Result<Vec<_>>>()
-        .context("Failed to list extracted directory entries")?;
+    let locale = i18n::context_locale();
+    let entries: Vec<fs::DirEntry> = lctx(
+        lctx(fs::read_dir(extracted_dir), i18n::read_extracted_dir_failed(), locale)?.collect::<io::Result<Vec<_>>>(),
+        i18n::list_extracted_entries_failed(),
+        locale,
+    )?;
 
     if entries.len() == 1 && entries[0].path().is_dir() {
         let single_subdir = entries[0].path();
@@ -244,10 +283,12 @@ pub fn normalize_extracted_dir(extracted_dir: &Path, target_dir: &Path, bin_dir:
 /// 如果 target_dir 内只有一个子目录，将其内容提升到 target_dir 本身。
 /// 处理双层嵌套的归档（如 python-build-standalone install_only）。
 fn lift_single_inner_dir(target_dir: &Path) -> Result<()> {
-    let entries: Vec<fs::DirEntry> = fs::read_dir(target_dir)
-        .context("Failed to read target directory for inner lift")?
-        .collect::<io::Result<Vec<_>>>()
-        .context("Failed to list target directory entries")?;
+    let locale = i18n::context_locale();
+    let entries: Vec<fs::DirEntry> = lctx(
+        lctx(fs::read_dir(target_dir), i18n::read_inner_lift_dir_failed(), locale)?.collect::<io::Result<Vec<_>>>(),
+        i18n::list_inner_lift_entries_failed(),
+        locale,
+    )?;
 
     if entries.len() != 1 || !entries[0].path().is_dir() {
         return Ok(()); // 不是单子目录，无需提升
@@ -295,10 +336,12 @@ fn flatten_macos_bundle(target_dir: &Path, bin_dir: Option<&str>) -> Result<()> 
     debug!(home = %home.display(), "flattening macOS bundle Contents/Home");
 
     // Home 子项（bin/lib/conf...）与 Contents 不同名，逐项提升安全
-    let entries: Vec<fs::DirEntry> = fs::read_dir(&home)
-        .context("Failed to read macOS bundle Home directory")?
-        .collect::<io::Result<Vec<_>>>()
-        .context("Failed to list macOS bundle Home entries")?;
+    let locale = i18n::context_locale();
+    let entries: Vec<fs::DirEntry> = lctx(
+        lctx(fs::read_dir(&home), i18n::read_macos_home_failed(), locale)?.collect::<io::Result<Vec<_>>>(),
+        i18n::list_macos_home_failed(),
+        locale,
+    )?;
     for entry in entries {
         let src = entry.path();
         let dst = target_dir.join(entry.file_name());
@@ -309,13 +352,21 @@ fn flatten_macos_bundle(target_dir: &Path, bin_dir: Option<&str>) -> Result<()> 
             if fs::rename(&src, &dst).is_ok() {
                 continue;
             }
-            fs::copy(&src, &dst).context(format!("Failed to copy file: {}", src.display()))?;
-            fs::remove_file(&src).context(format!("Failed to remove source file after copy: {}", src.display()))?;
+            lctx(fs::copy(&src, &dst), i18n::copy_file_failed(&src.display().to_string()), locale)?;
+            lctx(
+                fs::remove_file(&src),
+                i18n::remove_source_after_copy_failed(&src.display().to_string()),
+                locale,
+            )?;
         }
     }
 
     // bundle 元数据随 Contents 整体删除
-    fs::remove_dir_all(&contents).context(format!("Failed to remove macOS bundle Contents: {}", contents.display()))?;
+    lctx(
+        fs::remove_dir_all(&contents),
+        i18n::remove_macos_contents_failed(&contents.display().to_string()),
+        locale,
+    )?;
 
     Ok(())
 }
@@ -354,15 +405,23 @@ pub fn locate_bin_dir(version_dir: &Path, bin_dir: &str) -> Option<PathBuf> {
 ///   2. 文件被锁/跨卷 rename 失败 → 回退 copy_dir_recursive + remove_dir_all
 /// 移动目录（同卷 rename，跨卷/失败回退递归拷贝；目标已存在则先删除）
 pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
+    let locale = i18n::context_locale();
     // 1. 确保目标父目录存在（Windows rename 要求目标父目录必须存在）
     if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)
-            .context(format!("Failed to create target parent directory: {}", parent.display()))?;
+        lctx(
+            fs::create_dir_all(parent),
+            i18n::create_target_parent_failed(&parent.display().to_string()),
+            locale,
+        )?;
     }
 
     // 2. 目标已存在则先删除
     if dst.exists() {
-        fs::remove_dir_all(dst).context(format!("Failed to remove existing target directory: {}", dst.display()))?;
+        lctx(
+            fs::remove_dir_all(dst),
+            i18n::remove_existing_target_failed(&dst.display().to_string()),
+            locale,
+        )?;
     }
 
     // 3. 优先 rename（同卷时是原子操作，极快）
@@ -373,28 +432,37 @@ pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
     // 4. rename 失败（跨卷 / Windows 文件锁），回退到 copy + remove
     debug!(src = %src.display(), dst = %dst.display(), "rename failed, falling back to copy+delete");
     copy_dir_recursive(src, dst)?;
-    fs::remove_dir_all(src).context(format!("Failed to remove source after copy: {}", src.display()))?;
+    lctx(
+        fs::remove_dir_all(src),
+        i18n::remove_source_after_move_failed(&src.display().to_string()),
+        locale,
+    )?;
 
     Ok(())
 }
 
 /// 递归复制目录（用于 rename 失败时的回退方案）
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst).context(format!("Failed to create directory: {}", dst.display()))?;
+    let locale = i18n::context_locale();
+    lctx(
+        fs::create_dir_all(dst),
+        i18n::create_dir_failed(&dst.display().to_string()),
+        locale,
+    )?;
 
-    for entry in fs::read_dir(src).context(format!("Failed to read directory: {}", src.display()))? {
-        let entry = entry.context("Failed to read directory entry")?;
+    for entry in lctx(fs::read_dir(src), i18n::read_dir_failed(&src.display().to_string()), locale)? {
+        let entry = lctx(entry, i18n::read_dir_entry_failed(), locale)?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
 
         if src_path.is_dir() {
             copy_dir_recursive(&src_path, &dst_path)?;
         } else {
-            fs::copy(&src_path, &dst_path).context(format!(
-                "Failed to copy file: {} → {}",
-                src_path.display(),
-                dst_path.display()
-            ))?;
+            lctx(
+                fs::copy(&src_path, &dst_path),
+                i18n::copy_file_between_failed(&src_path.display().to_string(), &dst_path.display().to_string()),
+                locale,
+            )?;
         }
     }
 
@@ -503,16 +571,14 @@ mod tests {
 /// 验证解压结果：完整性硬校验（目录存在且非空）。
 /// bin_dir 布局校验归 install 流程（软警告诊断，不回滚）
 pub fn verify_extraction(target_dir: &Path) -> Result<()> {
+    let locale = i18n::context_locale();
     if !target_dir.exists() {
-        bail!(
-            "Extraction verification failed: directory {} does not exist",
-            target_dir.display()
-        )
+        return Err(err(i18n::verify_dir_missing(&target_dir.display().to_string()), locale));
     }
 
-    let entries = fs::read_dir(target_dir).context("Failed to read extracted target directory")?;
+    let entries = lctx(fs::read_dir(target_dir), i18n::verify_read_target_failed(), locale)?;
     if entries.count() == 0 {
-        bail!("Extraction verification failed: directory {} is empty", target_dir.display())
+        return Err(err(i18n::verify_empty_dir(&target_dir.display().to_string()), locale));
     }
 
     Ok(())

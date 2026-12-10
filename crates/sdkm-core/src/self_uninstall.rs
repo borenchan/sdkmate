@@ -6,6 +6,7 @@
 // 交互确认由 CLI 层（SelfUninstallHandler）负责，core 只做业务，便于测试直接调用无需应答 stdin。
 
 use crate::env::report_env_actions;
+use crate::i18n;
 use crate::manager::SdkManager;
 use anyhow::Result;
 use sdkm_util::consts::{CONFIG_FILE_NAME, SDKM_CACHE_DIR, SDKM_LINKS_DIR, SDKM_STORE_DIR, SDKM_TMP_DIR};
@@ -33,19 +34,18 @@ impl SdkManager {
             .filter_map(|c| SdkId::from_str(&c.name).ok())
             .collect();
 
-        self.sink
-            .info(format!("cleaning up {} managed SDK environment(s)...", active_sdks.len()));
+        self.sink.info_msg(i18n::cleaning_managed_sdks(active_sdks.len()));
         for sdk in &active_sdks {
             // 复用 cleanup_sdk_environment：删 symlink + remove PATH + unset env + current=None
             if let Err(e) = self.cleanup_sdk_environment(sdk) {
-                self.sink.warning(format!("failed to clean up `{sdk}` environment: {e}"));
+                self.sink.warning_msg(i18n::clean_sdk_env_failed(sdk.as_str(), &e.to_string()));
             }
         }
 
         // hook 行：当前 shell 精确移除（固定注释行 + hook 调用行 + legacy 形态）。
         // 走 env_operation：测试用 MockEnv 默认空操作，绝不触碰真实 profile
         if let Err(e) = self.env_operation.remove_shell_hook(self.sink.as_ref()) {
-            self.sink.warning(format!("failed to remove shell hook lines: {e}"));
+            self.sink.warning_msg(i18n::remove_hook_lines_failed(&e.to_string()));
         }
 
         // 旧版直写 profile 的 PATH/export 行精准清扫（仅删 sdkm 管辖路径的行，宁可漏删不误删）。
@@ -57,33 +57,35 @@ impl SdkManager {
             .env_operation
             .cleanup_legacy_profile_lines(&home_str, &links_root, &env_keys)
         {
-            Err(e) => self.sink.warning(format!("failed to sweep legacy profile lines: {e}")),
+            Err(e) => self.sink.warning_msg(i18n::sweep_legacy_failed(&e.to_string())),
             Ok(actions) => report_env_actions(self.sink.as_ref(), &actions),
         }
 
         // 托管环境文件 + profile source 行：必须在删除 config.toml 之前
         // （自定义 env_file 路径靠 config 解析，删了 config 就只能回退默认路径）
         match self.env_operation.cleanup_env_file() {
-            Err(e) => self.sink.warning(format!("failed to clean up env file: {e}")),
+            Err(e) => self.sink.warning_msg(i18n::clean_env_file_failed(&e.to_string())),
             Ok(actions) => report_env_actions(self.sink.as_ref(), &actions),
         }
 
         // 删除 home 目录内容（store/links/.tmp/cache/config.toml），尽力而为
         let home = get_sdkm_home()?;
-        self.sink.info(format!("removing sdkm home contents at {}", home.display()));
+        self.sink.info_msg(i18n::removing_home(&home.display().to_string()));
         for sub in [SDKM_STORE_DIR, SDKM_LINKS_DIR, SDKM_TMP_DIR, SDKM_CACHE_DIR] {
             let p = home.join(sub);
             if p.exists()
                 && let Err(e) = fs::remove_dir_all(&p)
             {
-                self.sink.warning(format!("failed to remove `{}`: {}", p.display(), e));
+                self.sink
+                    .warning_msg(i18n::remove_path_failed(&p.display().to_string(), &e.to_string()));
             }
         }
         let cfg = home.join(CONFIG_FILE_NAME);
         if cfg.exists()
             && let Err(e) = fs::remove_file(&cfg)
         {
-            self.sink.warning(format!("failed to remove `{}`: {}", cfg.display(), e));
+            self.sink
+                .warning_msg(i18n::remove_path_failed(&cfg.display().to_string(), &e.to_string()));
         }
 
         // sdkm 自身的 PATH 条目：自动移除（binary 保留但 PATH 条目应清理，尽力而为）
@@ -94,20 +96,16 @@ impl SdkManager {
                 match self.env_operation.remove_sdk_path(&exe_dir_str) {
                     Err(e) => {
                         self.sink
-                            .warning(format!("failed to remove sdkm PATH entry `{}`: {}", exe_dir_str, e));
+                            .warning_msg(i18n::remove_sdkm_path_failed(&exe_dir_str, &e.to_string()));
                     }
                     Ok(actions) => report_env_actions(self.sink.as_ref(), &actions),
                 }
             }
             // binary 本身：running exe 跨平台不可靠自删（Windows 锁），提示用户手动删
-            self.sink.warning(format!(
-                "sdkm binary remains at `{}` (cannot self-remove while running); please remove it manually",
-                exe.display()
-            ));
+            self.sink.warning_msg(i18n::binary_remains(&exe.display().to_string()));
         }
 
-        self.sink
-            .success("sdkm self-uninstall complete (binary remains to remove manually)".to_string());
+        self.sink.success_msg(i18n::self_uninstall_complete());
         Ok(())
     }
 }

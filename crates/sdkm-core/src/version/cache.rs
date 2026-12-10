@@ -1,9 +1,10 @@
 // 版本数据缓存 + 网络获取(无 SDK 语义,纯传输层)
 
 use crate::config::NetworkConfig;
+use crate::i18n;
 use crate::probe::probe_parallel;
-use crate::report::EventSink;
-use anyhow::{Context, Result, bail};
+use crate::report::{EventSink, err, lctx};
+use anyhow::Result;
 use reqwest::Client;
 use sdkm_util::consts::SDKM_CACHE_DIR;
 use sdkm_util::path::get_sdkm_home;
@@ -132,18 +133,13 @@ pub async fn fetch_version_data(
     // try_url_with_retry 的错误串自带 "[sdk] primary source ..." 前缀，这里剥掉避免重复
     let primary_err = primary_result.unwrap_err();
     let strip_prefix = |e: anyhow::Error, label: &str| -> String {
-        e.to_string()
-            .strip_prefix(&format!("[{}] ", label))
-            .unwrap_or(&e.to_string())
-            .to_string()
+        let s = e.to_string();
+        s.strip_prefix(&format!("[{}] ", label)).unwrap_or(&s).to_string()
     };
     let primary_err_str = strip_prefix(primary_err, sdk_label);
+    let locale = sink.locale();
     if let Some(secondary_candidates) = &secondary_candidates {
-        sink.warning(format!(
-            "[{}] primary source failed ({}), trying secondary source...",
-            sdk_label,
-            truncate(&primary_err_str, 160)
-        ));
+        sink.warning_msg(i18n::primary_failed_try_secondary(sdk_label, &truncate(&primary_err_str, 160)));
         let secondary_attempts = if secondary_candidates.len() > 1 {
             1
         } else {
@@ -168,29 +164,23 @@ pub async fn fetch_version_data(
             }
             return Ok(body);
         }
-        sink.warning(format!(
-            "[{}] secondary source also failed ({}), falling back to stale cache if any",
+        sink.warning_msg(i18n::secondary_failed_stale(
             sdk_label,
-            truncate(&strip_prefix(secondary_result.unwrap_err(), sdk_label), 160)
+            &truncate(&strip_prefix(secondary_result.unwrap_err(), sdk_label), 160),
         ));
     } else {
         // 无备源配置时把主源错误带上，避免只剩笼统的 no cache 提示
-        return Err(anyhow::anyhow!("[{}] {}", sdk_label, primary_err_str));
+        return Err(err(i18n::sdk_tagged(sdk_label, &primary_err_str), locale));
     }
 
     // 主备均失败 → 返回过期缓存作为降级兜底
     if let Some(cached) = load_from_cache_stale(cache_key) {
         debug!(cache_key, "using stale version cache fallback");
-        sink.warning(format!(
-            "[{sdk_label}] both primary and secondary sources failed, using stale local cache (may be outdated)"
-        ));
+        sink.warning_msg(i18n::using_stale_cache(sdk_label));
         return Ok(cached);
     }
 
-    bail!(
-        "[{}] all version sources failed with no local cache available. Check your network or configure a mirror URL",
-        sdk_label
-    );
+    Err(err(i18n::all_version_sources_failed(sdk_label), locale))
 }
 
 /// GH API 请求附加 Authorization header（未配置 token 或非 GH API URL 则原样返回）
@@ -248,10 +238,11 @@ async fn fetch_from_candidates(
         .collect();
     let per_url_headers = std::sync::Arc::new(per_url_headers);
     let client = client.clone();
+    let locale = sink.locale();
     let results = probe_parallel(candidates, true, move |idx, url| {
         let client = client.clone();
         let headers = per_url_headers[idx].clone();
-        async move { fetch_body_once(&client, &url, headers).await }
+        async move { fetch_body_once(&client, &url, headers, locale).await }
     })
     .await;
 
@@ -275,13 +266,21 @@ async fn fetch_from_candidates(
             }
         }
     }
-    Err(original_err
-        .or(last_err)
-        .unwrap_or_else(|| anyhow::anyhow!("[{}] {} source has no candidates configured", sdk_label, source_label)))
+    Err(original_err.or(last_err).unwrap_or_else(|| {
+        err(
+            i18n::no_candidates(sdk_label, &i18n::source_label(source_label).at(sink.locale())),
+            sink.locale(),
+        )
+    }))
 }
 
 /// 单候选一次性请求（并行竞速用，不做重试）
-async fn fetch_body_once(client: &Client, url: &str, headers: Option<HashMap<String, String>>) -> Result<String> {
+async fn fetch_body_once(
+    client: &Client,
+    url: &str,
+    headers: Option<HashMap<String, String>>,
+    locale: i18n::Locale,
+) -> Result<String> {
     info!(url, "version data request");
     let mut req = client.get(url);
     if let Some(hdrs) = &headers {
@@ -291,18 +290,18 @@ async fn fetch_body_once(client: &Client, url: &str, headers: Option<HashMap<Str
     }
     let resp = tokio::time::timeout(RESPONSE_TIMEOUT, req.send())
         .await
-        .map_err(|_| anyhow::anyhow!("no response within {}s", RESPONSE_TIMEOUT.as_secs()))??;
+        .map_err(|_| err(i18n::no_response_secs(RESPONSE_TIMEOUT.as_secs()), locale))??;
     let status = resp.status();
     if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err(anyhow::anyhow!("rate-limited (HTTP {status})"));
+        return Err(err(i18n::rate_limited_short(&status.to_string()), locale));
     }
     if !status.is_success() {
         return Err(anyhow::anyhow!("HTTP {status}"));
     }
     tokio::time::timeout(BODY_TIMEOUT, resp.text())
         .await
-        .map_err(|_| anyhow::anyhow!("response body timeout after {}s", BODY_TIMEOUT.as_secs()))?
-        .context("failed to read response body")
+        .map_err(|_| err(i18n::body_timeout(BODY_TIMEOUT.as_secs()), locale))?
+        .map_err(|e| anyhow::anyhow!(e).context(i18n::read_body_failed().at(locale)))
 }
 
 /// 按候选顺序逐个尝试；`attempts` 由调用方按「有无备援」决定：
@@ -321,9 +320,9 @@ async fn try_candidates(
     let mut last_err: Option<anyhow::Error> = None;
     for (i, url) in candidates.iter().enumerate() {
         if i > 0 {
-            sink.warning(format!(
-                "[{}] {} source unreachable, trying next mirror...",
-                sdk_label, source_label
+            sink.warning_msg(i18n::source_unreachable_next(
+                sdk_label,
+                &i18n::source_label(source_label).at(sink.locale()),
             ));
         }
         let hdrs = with_github_token_if_api(headers.clone(), url, network);
@@ -332,8 +331,12 @@ async fn try_candidates(
             Err(e) => last_err = Some(e),
         }
     }
-    Err(last_err
-        .unwrap_or_else(|| anyhow::anyhow!("[{}] {} source has no candidates configured", sdk_label, source_label)))
+    Err(last_err.unwrap_or_else(|| {
+        err(
+            i18n::no_candidates(sdk_label, &i18n::source_label(source_label).at(sink.locale())),
+            sink.locale(),
+        )
+    }))
 }
 
 /// 对单个 URL 进行重试(5xx/网络错误重试,429/403 不重试直接返回错误)
@@ -346,6 +349,8 @@ async fn try_url_with_retry(
     sink: &dyn EventSink,
     attempts_budget: u32,
 ) -> Result<String> {
+    let locale = sink.locale();
+    let source = i18n::source_label(source_label).at(locale);
     for attempt in 0..attempts_budget {
         info!(url, attempt = attempt + 1, "version data request");
         let mut req = client.get(url);
@@ -358,37 +363,30 @@ async fn try_url_with_retry(
             Ok(resp) => resp,
             Err(_) => {
                 // 响应头超时按网络错误处理：有备援时 attempts=1 直接返回让上层切源
-                let msg = format!("no response within {}s", RESPONSE_TIMEOUT.as_secs());
+                let msg = i18n::no_response_secs(RESPONSE_TIMEOUT.as_secs());
                 if attempt + 1 < attempts_budget {
                     let delay = Duration::from_secs((attempt + 1) as u64);
-                    sink.warning(format!(
-                        "[{}] {} source {}, retrying in {}s... (attempt {}/{})",
+                    sink.warning_msg(i18n::source_retrying(
                         sdk_label,
-                        source_label,
-                        msg,
+                        &source,
+                        &msg.at(locale),
                         delay.as_secs(),
                         attempt + 1,
-                        attempts_budget
+                        attempts_budget,
                     ));
                     tokio::time::sleep(delay).await;
                     continue;
                 }
-                return Err(anyhow::anyhow!(
-                    "[{}] {} source {} after {} attempts",
-                    sdk_label,
-                    source_label,
-                    msg,
-                    attempts_budget
+                return Err(err(
+                    i18n::source_failed_after(sdk_label, &source, &msg.at(locale), attempts_budget),
+                    locale,
                 ));
             }
         };
 
         match resp {
             Ok(resp) if resp.status().is_success() => {
-                return resp
-                    .text()
-                    .await
-                    .context(format!("[{}] failed to read {} source response", sdk_label, source_label));
+                return lctx(resp.text().await, i18n::read_source_response_failed(sdk_label, &source), locale);
             }
             Ok(resp) => {
                 let status = resp.status();
@@ -396,75 +394,62 @@ async fn try_url_with_retry(
 
                 // 速率限制 → 不重试,直接返回错误(让上层切备源或走缓存)
                 if status_code == 403 || status_code == 429 {
-                    return Err(anyhow::anyhow!(
-                        "[{}] {} source rate-limited (HTTP {})",
-                        sdk_label,
-                        source_label,
-                        status
-                    ));
+                    return Err(err(i18n::source_rate_limited(sdk_label, &source, &status.to_string()), locale));
                 }
 
                 // 5xx 服务器错误 → 重试
                 if status.is_server_error() {
                     if attempt + 1 < attempts_budget {
                         let delay = Duration::from_secs((attempt + 1) as u64);
-                        sink.warning(format!(
-                            "[{}] {} source server error (HTTP {}), retrying in {}s... (attempt {}/{})",
+                        sink.warning_msg(i18n::source_server_error_retrying(
                             sdk_label,
-                            source_label,
-                            status,
+                            &source,
+                            &status.to_string(),
                             delay.as_secs(),
                             attempt + 1,
-                            attempts_budget
+                            attempts_budget,
                         ));
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    return Err(anyhow::anyhow!(
-                        "[{}] {} source server error (HTTP {}) after {} attempts",
-                        sdk_label,
-                        source_label,
-                        status,
-                        attempts_budget
+                    return Err(err(
+                        i18n::source_server_error_after(sdk_label, &source, &status.to_string(), attempts_budget),
+                        locale,
                     ));
                 }
 
                 // 其他 HTTP 错误 → 不重试
-                return Err(anyhow::anyhow!(
-                    "[{}] {} source returned HTTP {}",
-                    sdk_label,
-                    source_label,
-                    status
-                ));
+                return Err(err(i18n::source_http_error(sdk_label, &source, &status.to_string()), locale));
             }
             Err(e) => {
                 // 网络错误 → 重试
                 if attempt + 1 < attempts_budget {
                     let delay = Duration::from_secs((attempt + 1) as u64);
-                    sink.warning(format!(
-                        "[{}] {} source network error, retrying in {}s... (attempt {}/{}): {}",
+                    sink.warning_msg(i18n::source_network_error_retrying(
                         sdk_label,
-                        source_label,
+                        &source,
                         delay.as_secs(),
                         attempt + 1,
                         attempts_budget,
-                        truncate(&e.to_string(), 100)
+                        &truncate(&e.to_string(), 100),
                     ));
                     tokio::time::sleep(delay).await;
                     continue;
                 }
-                return Err(anyhow::anyhow!(
-                    "[{}] {} source network error after {} attempts: {}",
-                    sdk_label,
-                    source_label,
-                    attempts_budget,
-                    truncate(&e.to_string(), 200)
+                return Err(err(
+                    i18n::source_network_error_after(
+                        sdk_label,
+                        &source,
+                        attempts_budget,
+                        &truncate(&e.to_string(), 200),
+                    ),
+                    locale,
                 ));
             }
         }
     }
 
-    bail!("[{}] {} source all retries exhausted", sdk_label, source_label);
+    Err(err(i18n::retries_exhausted(sdk_label, &source), locale))
 }
 
 #[cfg(test)]

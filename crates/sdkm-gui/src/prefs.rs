@@ -15,6 +15,16 @@ pub enum GuiLang {
     En,
 }
 
+impl GuiLang {
+    /// 映射到 core 消息语言（core i18n 只认 Locale，不感知 GUI 偏好类型）
+    pub fn core_locale(self) -> sdkm_core::i18n::Locale {
+        match self {
+            GuiLang::Zh => sdkm_core::i18n::Locale::Zh,
+            GuiLang::En => sdkm_core::i18n::Locale::En,
+        }
+    }
+}
+
 /// 主题模式（跟随系统 / 浅色 / 深色）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum GuiThemeMode {
@@ -34,6 +44,29 @@ pub enum GuiDensity {
 
 /// 当前界面密度（渲染期读取；单 GUI 进程，主线程写入/读取）
 static DENSITY: AtomicU8 = AtomicU8::new(0);
+
+/// 当前界面语言（后台任务派发时读取，决定 core 消息语言；主线程写入）
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+/// 设置当前语言（启动加载与设置页切换时调用）
+pub fn set_lang(l: GuiLang) {
+    LANG.store(
+        match l {
+            GuiLang::Zh => 0,
+            GuiLang::En => 1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// 当前语言
+pub fn lang() -> GuiLang {
+    if LANG.load(Ordering::Relaxed) == 1 {
+        GuiLang::En
+    } else {
+        GuiLang::Zh
+    }
+}
 
 /// 设置当前密度（启动加载与设置页切换时调用）
 pub fn set_density(d: GuiDensity) {

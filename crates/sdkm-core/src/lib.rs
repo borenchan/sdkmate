@@ -4,6 +4,7 @@ pub mod current;
 pub mod doctor;
 pub mod env;
 pub mod hook_cache;
+pub mod i18n;
 pub mod import;
 pub mod init;
 pub mod install;

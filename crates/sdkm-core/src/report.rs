@@ -13,6 +13,8 @@
 
 use std::sync::Arc;
 
+use crate::i18n::{Locale, Msg};
+
 /// 过程事件（"发生了什么"），渲染样式归前端
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreEvent {
@@ -55,6 +57,12 @@ pub enum ProgressKind {
 
 /// 事件槽：core → 前端的过程通知 + 进度工厂
 pub trait EventSink: Send + Sync {
+    /// 消息语言（前端装配时声明；core 按此渲染事件/错误文案）。
+    /// 默认英文：CLI 与测试 sink 不覆写即保持既有英文输出。
+    fn locale(&self) -> Locale {
+        Locale::En
+    }
+
     /// 单条过程事件（下载路径高频调用，实现应轻量）
     fn emit(&self, ev: CoreEvent);
 
@@ -79,6 +87,26 @@ pub trait EventSink: Send + Sync {
     }
     fn step(&self, label: String, msg: String) {
         self.emit(CoreEvent::Step { label, msg });
+    }
+
+    // ── 双语便捷方法（按本 sink 的 locale 渲染后转发；文案见 crate::i18n）──
+    fn info_msg(&self, msg: Msg) {
+        self.info(msg.at(self.locale()));
+    }
+    fn success_msg(&self, msg: Msg) {
+        self.success(msg.at(self.locale()));
+    }
+    fn warning_msg(&self, msg: Msg) {
+        self.warning(msg.at(self.locale()));
+    }
+    fn error_msg(&self, msg: Msg) {
+        self.error(msg.at(self.locale()));
+    }
+    fn detail_msg(&self, msg: Msg) {
+        self.detail(msg.at(self.locale()));
+    }
+    fn step_msg(&self, label: String, msg: Msg) {
+        self.step(label, msg.at(self.locale()));
     }
 }
 
@@ -123,4 +151,35 @@ impl ProgressHandle for NullProgress {
 /// 便捷构造：Arc 包装的 NullSink
 pub fn null_sink() -> Arc<dyn EventSink> {
     Arc::new(NullSink)
+}
+
+/// 本地化错误构造：按语言渲染成 anyhow::Error（错误链文案归 core，前端只展示）
+pub fn err(msg: Msg, locale: Locale) -> anyhow::Error {
+    anyhow::anyhow!(msg.at(locale))
+}
+
+/// 本地化 context：`lctx(result, msg, locale)` 等价 `result.context(msg.at(locale))`。
+/// 用扩展 trait 按容器实现（std Result / Option），错误类型保持原样，
+/// 避免约束到 anyhow::Error 导致 reqwest/io/serde 等 Result 无法直接使用。
+pub trait LocalContext<T, E> {
+    fn lctx(self, msg: Msg, locale: Locale) -> anyhow::Result<T>;
+}
+
+impl<T, E: std::error::Error + Send + Sync + 'static> LocalContext<T, E> for Result<T, E> {
+    fn lctx(self, msg: Msg, locale: Locale) -> anyhow::Result<T> {
+        use anyhow::Context;
+        self.context(msg.at(locale))
+    }
+}
+
+impl<T> LocalContext<T, std::convert::Infallible> for Option<T> {
+    fn lctx(self, msg: Msg, locale: Locale) -> anyhow::Result<T> {
+        use anyhow::Context;
+        self.context(msg.at(locale))
+    }
+}
+
+/// 自由函数形式：`lctx(result, msg, locale)`，与扩展 trait 等价，便于链式外的调用点。
+pub fn lctx<T, E, C: LocalContext<T, E>>(res: C, msg: Msg, locale: Locale) -> anyhow::Result<T> {
+    res.lctx(msg, locale)
 }

@@ -1,6 +1,8 @@
 // 版本字符串模糊匹配(与 SDK 来源无关,install/switch/list 共用)
 
-use anyhow::{Context, Result};
+use crate::i18n::{self, Locale};
+use crate::report::{err, lctx};
+use anyhow::Result;
 use std::cmp::Ordering;
 
 /// 去除版本号前导的 `v`/`V`(`"v14.16.0"` → `"14.16.0"`),用于归一化比较。
@@ -35,9 +37,9 @@ pub struct FuzzyMatch {
 ///
 /// `versions` 任意顺序,内部按版本号降序排列后取最新。
 /// 返回 `fuzzy_matched=true` 表示模糊匹配结果,需要交互确认。
-pub fn fuzzy_match_version_core(versions: &[String], version_input: &str) -> Result<FuzzyMatch> {
+pub fn fuzzy_match_version_core(versions: &[String], version_input: &str, locale: Locale) -> Result<FuzzyMatch> {
     if versions.is_empty() {
-        return Err(no_match_error(versions, version_input));
+        return Err(no_match_error(versions, version_input, locale));
     }
 
     // 降序排列(取第一个 = 最新)
@@ -72,7 +74,7 @@ pub fn fuzzy_match_version_core(versions: &[String], version_input: &str) -> Res
     }
 
     // 3. 无匹配 → 带相近版本建议的错误
-    Err(no_match_error(versions, version_input))
+    Err(no_match_error(versions, version_input, locale))
 }
 
 /// 在可用版本中找与 input 最相近者(匹配失败时提示用)
@@ -106,10 +108,10 @@ pub fn suggest_similar_version(versions: &[String], input: &str) -> Option<Strin
 }
 
 /// 构造"未匹配"错误:有相近版本则附加 "did you mean" 提示
-fn no_match_error(versions: &[String], input: &str) -> anyhow::Error {
+fn no_match_error(versions: &[String], input: &str, locale: Locale) -> anyhow::Error {
     match suggest_similar_version(versions, input) {
-        Some(s) => anyhow::anyhow!("version '{}' not found in available versions, did you mean '{}'?", input, s),
-        None => anyhow::anyhow!("version '{}' not found in available versions", input),
+        Some(s) => err(i18n::version_not_found_suggest(input, &s), locale),
+        None => err(i18n::version_not_found(input), locale),
     }
 }
 
@@ -205,27 +207,28 @@ fn split_vendor_suffix(version: &str) -> Option<(&str, JavaVendor)> {
 ///
 /// 支持三种写法：`21`/`21.0.13`（默认 Temurin）、`21-zulu`（后缀式）、`zulu@17`（供应商@版本，
 /// `@` 优先于后缀）。`@` 左侧必须是已知别名，右侧不再允许供应商后缀（防冲突写法）。
-pub fn parse_java_version_input(input: &str) -> Result<(String, JavaVendor)> {
+pub fn parse_java_version_input(input: &str, locale: Locale) -> Result<(String, JavaVendor)> {
     let t = input.trim();
     if let Some((lhs, rhs)) = t.split_once('@') {
-        let vendor = JavaVendor::from_alias(lhs.trim()).ok_or_else(|| {
-            anyhow::anyhow!(
-                "unknown Java vendor '{}'. Valid: tem/temurin, zulu, amzn/corretto, librca/liberica",
-                lhs.trim()
-            )
-        })?;
+        let vendor = lctx(
+            JavaVendor::from_alias(lhs.trim()),
+            i18n::unknown_java_vendor(lhs.trim()),
+            locale,
+        )?;
         let ver = rhs.trim();
         if ver.is_empty() {
-            anyhow::bail!("missing version after '@' (e.g. `zulu@17`)");
+            return Err(err(i18n::missing_version_after_at(), locale));
         }
         if let Some((num, v2)) = split_vendor_suffix(ver) {
             if v2 != vendor {
-                anyhow::bail!(
-                    "conflicting vendor spec in '{}': '@{}' vs '-{}'",
-                    input,
-                    vendor.display_name().to_lowercase(),
-                    v2.display_name().to_lowercase()
-                );
+                return Err(err(
+                    i18n::conflicting_vendor(
+                        input,
+                        &vendor.display_name().to_lowercase(),
+                        &v2.display_name().to_lowercase(),
+                    ),
+                    locale,
+                ));
             }
             return Ok((num.to_string(), vendor));
         }
@@ -251,8 +254,8 @@ pub fn format_java_version(numeric: &str, vendor: JavaVendor) -> String {
 /// - 候选按供应商过滤（无已知后缀 = Temurin），对数字部分跑 [`fuzzy_match_version_core`]
 /// - 裸 major（`21` / `zulu@21`）同样走前缀匹配（fuzzy=true，调用端确认，与历史行为一致）
 /// - 目标供应商无候选时，错误里列出已装的其他供应商版本并给出切换提示
-pub fn fuzzy_match_version_with_vendor(versions: &[String], input: &str) -> Result<FuzzyMatch> {
-    let (numeric_in, vendor) = parse_java_version_input(input)?;
+pub fn fuzzy_match_version_with_vendor(versions: &[String], input: &str, locale: Locale) -> Result<FuzzyMatch> {
+    let (numeric_in, vendor) = parse_java_version_input(input, locale)?;
 
     // 候选拆（原始串, 数字部分, 供应商）
     let pool: Vec<(&String, &str, JavaVendor)> = versions
@@ -274,20 +277,21 @@ pub fn fuzzy_match_version_with_vendor(versions: &[String], input: &str) -> Resu
         let list = if others.is_empty() {
             String::new()
         } else {
-            format!(" (installed: {})", others.join(", "))
+            i18n::vendor_installed_list(&others.join(", ")).at(locale)
         };
-        let suggest = others.first().map(|o| format!(", try '{o}'")).unwrap_or_default();
-        anyhow::bail!(
-            "version '{input}' not found: no installed versions for vendor '{}'{}{}",
-            vendor.display_name(),
-            list,
-            suggest
-        );
+        let suggest = others
+            .first()
+            .map(|o| i18n::vendor_try_suggest(o).at(locale))
+            .unwrap_or_default();
+        return Err(err(
+            i18n::vendor_no_versions(input, vendor.display_name(), &list, &suggest),
+            locale,
+        ));
     }
 
     let nums: Vec<String> = filtered.iter().map(|(_, n, _)| (*n).to_string()).collect();
     // 裸 major（"21"）与部分版本（"21.0"）都走核心前缀匹配（fuzzy=true 需确认，与历史行为一致）
-    let matched = match fuzzy_match_version_core(&nums, &numeric_in) {
+    let matched = match fuzzy_match_version_core(&nums, &numeric_in, locale) {
         Ok(m) => m,
         Err(e) => {
             // 同供应商无匹配时，若其他供应商装了同系列版本，给出可操作的切换提示
@@ -309,15 +313,21 @@ pub fn fuzzy_match_version_with_vendor(versions: &[String], input: &str) -> Resu
                 .or_else(|| others.first())
                 .copied()
                 .unwrap_or("");
-            anyhow::bail!("{}; other vendors installed: {} (try '{}')", e, others.join(", "), suggest)
+            return Err(err(
+                i18n::other_vendors_suggest(&e.to_string(), &others.join(", "), suggest),
+                locale,
+            ));
         }
     };
 
-    let original = filtered
-        .iter()
-        .find(|(_, n, _)| *n == matched.full_version)
-        .map(|(orig, _, _)| (*orig).clone())
-        .context("matched version not found in candidate pool (internal error)")?;
+    let original = lctx(
+        filtered
+            .iter()
+            .find(|(_, n, _)| *n == matched.full_version)
+            .map(|(orig, _, _)| (*orig).clone()),
+        i18n::matched_not_in_pool(),
+        locale,
+    )?;
     Ok(FuzzyMatch {
         full_version: original,
         fuzzy_matched: matched.fuzzy_matched,
@@ -344,7 +354,7 @@ mod tests {
     #[test]
     fn exact_match_no_fuzzy_flag() {
         let versions = vs(&["3.11.6", "3.12.10", "3.12.0"]);
-        let m = fuzzy_match_version_core(&versions, "3.12.10").unwrap();
+        let m = fuzzy_match_version_core(&versions, "3.12.10", Locale::En).unwrap();
         assert_eq!(m.full_version, "3.12.10");
         assert!(!m.fuzzy_matched);
     }
@@ -353,7 +363,7 @@ mod tests {
     fn v_prefixed_exact_match_normalizes() {
         // 输入无 v、候选带 v → 归一化后精确命中,不算模糊
         let versions = vs(&["v14.16.0", "v16.20.0"]);
-        let m = fuzzy_match_version_core(&versions, "14.16.0").unwrap();
+        let m = fuzzy_match_version_core(&versions, "14.16.0", Locale::En).unwrap();
         assert_eq!(m.full_version, "v14.16.0");
         assert!(!m.fuzzy_matched);
     }
@@ -362,7 +372,7 @@ mod tests {
     fn v_prefixed_input_matches_v_prefixed_candidate() {
         // 输入带 v、候选带 v → 精确命中
         let versions = vs(&["v14.16.0"]);
-        let m = fuzzy_match_version_core(&versions, "v14.16.0").unwrap();
+        let m = fuzzy_match_version_core(&versions, "v14.16.0", Locale::En).unwrap();
         assert_eq!(m.full_version, "v14.16.0");
         assert!(!m.fuzzy_matched);
     }
@@ -370,7 +380,7 @@ mod tests {
     #[test]
     fn prefix_fuzzy_picks_latest() {
         let versions = vs(&["3.12.0", "3.12.10", "3.11.6"]);
-        let m = fuzzy_match_version_core(&versions, "3.12").unwrap();
+        let m = fuzzy_match_version_core(&versions, "3.12", Locale::En).unwrap();
         assert_eq!(m.full_version, "3.12.10");
         assert!(m.fuzzy_matched);
     }
@@ -378,7 +388,7 @@ mod tests {
     #[test]
     fn prefix_fuzzy_major_only() {
         let versions = vs(&["3.11.6", "3.12.10", "4.0.0"]);
-        let m = fuzzy_match_version_core(&versions, "3").unwrap();
+        let m = fuzzy_match_version_core(&versions, "3", Locale::En).unwrap();
         assert_eq!(m.full_version, "3.12.10");
         assert!(m.fuzzy_matched);
     }
@@ -387,7 +397,7 @@ mod tests {
     fn v_prefixed_prefix_fuzzy_matches() {
         // 报告的回归用例:sdkm s node 14,本地为 v14.16.0
         let versions = vs(&["v14.16.0", "v16.20.0", "v18.12.0"]);
-        let m = fuzzy_match_version_core(&versions, "14").unwrap();
+        let m = fuzzy_match_version_core(&versions, "14", Locale::En).unwrap();
         assert_eq!(m.full_version, "v14.16.0");
         assert!(m.fuzzy_matched);
     }
@@ -397,7 +407,7 @@ mod tests {
         // 回归:sdkm i go 1——go.dev 列表混入裸 "1"(go1.0,仅 bootstrap 源码),
         // 输入 "1" 应取 1.x 家族最新,而非精确命中裸条目拼出 go1.windows-amd64.zip → 404
         let versions = vs(&["1", "1.26.8", "1.27.3"]);
-        let m = fuzzy_match_version_core(&versions, "1").unwrap();
+        let m = fuzzy_match_version_core(&versions, "1", Locale::En).unwrap();
         assert_eq!(m.full_version, "1.27.3");
         assert!(m.fuzzy_matched);
     }
@@ -406,7 +416,7 @@ mod tests {
     fn bare_version_exact_when_no_family() {
         // 列表只有裸短版本、无家族 → 正常精确命中(Java major 风格数据)
         let versions = vs(&["17", "21"]);
-        let m = fuzzy_match_version_core(&versions, "21").unwrap();
+        let m = fuzzy_match_version_core(&versions, "21", Locale::En).unwrap();
         assert_eq!(m.full_version, "21");
         assert!(!m.fuzzy_matched);
     }
@@ -415,14 +425,14 @@ mod tests {
     fn prefix_does_not_cross_version_boundary() {
         // "3.1" 不应匹配 "3.10.x"(前缀方案 "3.1." vs "3.10.")
         let versions = vs(&["3.10.0", "3.11.6"]);
-        assert!(fuzzy_match_version_core(&versions, "3.1").is_err());
+        assert!(fuzzy_match_version_core(&versions, "3.1", Locale::En).is_err());
     }
 
     #[test]
     fn no_match_returns_did_you_mean_error() {
         // 输入 13 离 v14.16.0 最近(14 vs 16),应建议它
         let versions = vs(&["v14.16.0", "v16.20.0"]);
-        let err = fuzzy_match_version_core(&versions, "13")
+        let err = fuzzy_match_version_core(&versions, "13", Locale::En)
             .err()
             .expect("expected an error for unmatched version");
         let msg = format!("{}", err);
@@ -434,7 +444,7 @@ mod tests {
     #[test]
     fn empty_versions_errors_without_suggestion() {
         let versions: Vec<String> = Vec::new();
-        let err = fuzzy_match_version_core(&versions, "14")
+        let err = fuzzy_match_version_core(&versions, "14", Locale::En)
             .err()
             .expect("expected an error when no versions available");
         let msg = format!("{}", err);
@@ -468,39 +478,54 @@ mod tests {
 
     #[test]
     fn parse_java_input_forms() {
-        assert_eq!(parse_java_version_input("21").unwrap(), ("21".into(), JavaVendor::Temurin));
         assert_eq!(
-            parse_java_version_input("21.0.13").unwrap(),
+            parse_java_version_input("21", Locale::En).unwrap(),
+            ("21".into(), JavaVendor::Temurin)
+        );
+        assert_eq!(
+            parse_java_version_input("21.0.13", Locale::En).unwrap(),
             ("21.0.13".into(), JavaVendor::Temurin)
         );
-        assert_eq!(parse_java_version_input("21-zulu").unwrap(), ("21".into(), JavaVendor::Zulu));
         assert_eq!(
-            parse_java_version_input("21.0.13.0.11-amzn").unwrap(),
+            parse_java_version_input("21-zulu", Locale::En).unwrap(),
+            ("21".into(), JavaVendor::Zulu)
+        );
+        assert_eq!(
+            parse_java_version_input("21.0.13.0.11-amzn", Locale::En).unwrap(),
             ("21.0.13.0.11".into(), JavaVendor::Corretto)
         );
-        assert_eq!(parse_java_version_input("zulu@17").unwrap(), ("17".into(), JavaVendor::Zulu));
         assert_eq!(
-            parse_java_version_input("amzn@21.0.13").unwrap(),
+            parse_java_version_input("zulu@17", Locale::En).unwrap(),
+            ("17".into(), JavaVendor::Zulu)
+        );
+        assert_eq!(
+            parse_java_version_input("amzn@21.0.13", Locale::En).unwrap(),
             ("21.0.13".into(), JavaVendor::Corretto)
         );
         // tem/temurin 归一化为无后缀 Temurin
-        assert_eq!(parse_java_version_input("21-tem").unwrap(), ("21".into(), JavaVendor::Temurin));
-        assert_eq!(parse_java_version_input("tem@21").unwrap(), ("21".into(), JavaVendor::Temurin));
+        assert_eq!(
+            parse_java_version_input("21-tem", Locale::En).unwrap(),
+            ("21".into(), JavaVendor::Temurin)
+        );
+        assert_eq!(
+            parse_java_version_input("tem@21", Locale::En).unwrap(),
+            ("21".into(), JavaVendor::Temurin)
+        );
         // 未知尾段不拆（保持旧行为）
         assert_eq!(
-            parse_java_version_input("1.0.0-beta").unwrap(),
+            parse_java_version_input("1.0.0-beta", Locale::En).unwrap(),
             ("1.0.0-beta".into(), JavaVendor::Temurin)
         );
     }
 
     #[test]
     fn parse_java_input_rejects_bad_vendor_and_conflicts() {
-        assert!(parse_java_version_input("bogus@21").is_err());
-        assert!(parse_java_version_input("zulu@").is_err());
-        assert!(parse_java_version_input("zulu@21-amzn").is_err());
+        assert!(parse_java_version_input("bogus@21", Locale::En).is_err());
+        assert!(parse_java_version_input("zulu@", Locale::En).is_err());
+        assert!(parse_java_version_input("zulu@21-amzn", Locale::En).is_err());
         // 同供应商后缀与 @ 组合是冗余但合法
         assert_eq!(
-            parse_java_version_input("zulu@21-zulu").unwrap(),
+            parse_java_version_input("zulu@21-zulu", Locale::En).unwrap(),
             ("21".into(), JavaVendor::Zulu)
         );
     }
@@ -509,16 +534,16 @@ mod tests {
     fn vendor_fuzzy_isolates_default_vendor() {
         let versions = vs(&["21.0.13", "21.0.13-zulu", "17.0.9-zulu"]);
         // "21" 只匹配 Temurin，不会被 zulu 劫持
-        let m = fuzzy_match_version_with_vendor(&versions, "21").unwrap();
+        let m = fuzzy_match_version_with_vendor(&versions, "21", Locale::En).unwrap();
         assert_eq!(m.full_version, "21.0.13");
         // "21-zulu" 与 "zulu@21" 等价
-        let m2 = fuzzy_match_version_with_vendor(&versions, "21-zulu").unwrap();
+        let m2 = fuzzy_match_version_with_vendor(&versions, "21-zulu", Locale::En).unwrap();
         assert_eq!(m2.full_version, "21.0.13-zulu");
         assert!(m2.fuzzy_matched);
-        let m3 = fuzzy_match_version_with_vendor(&versions, "zulu@21").unwrap();
+        let m3 = fuzzy_match_version_with_vendor(&versions, "zulu@21", Locale::En).unwrap();
         assert_eq!(m3.full_version, "21.0.13-zulu");
         // "17" 无 Temurin 家族 → 报错并提示已装的 zulu 版本
-        let err = fuzzy_match_version_with_vendor(&versions, "17").unwrap_err();
+        let err = fuzzy_match_version_with_vendor(&versions, "17", Locale::En).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("other vendors installed"));
         assert!(msg.contains("try '17.0.9-zulu'"));
@@ -527,11 +552,11 @@ mod tests {
     #[test]
     fn vendor_fuzzy_exact_and_prefix() {
         let versions = vs(&["21.0.13", "21.0.13-zulu", "21.0.13.0.11-amzn"]);
-        let m = fuzzy_match_version_with_vendor(&versions, "21.0.13-zulu").unwrap();
+        let m = fuzzy_match_version_with_vendor(&versions, "21.0.13-zulu", Locale::En).unwrap();
         assert_eq!(m.full_version, "21.0.13-zulu");
         assert!(!m.fuzzy_matched);
         // corretto tag 是多段数字，前缀 "21.0.13" 能命中
-        let m2 = fuzzy_match_version_with_vendor(&versions, "amzn@21.0.13").unwrap();
+        let m2 = fuzzy_match_version_with_vendor(&versions, "amzn@21.0.13", Locale::En).unwrap();
         assert_eq!(m2.full_version, "21.0.13.0.11-amzn");
         assert!(m2.fuzzy_matched);
     }

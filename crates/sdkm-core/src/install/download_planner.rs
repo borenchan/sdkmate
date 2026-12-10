@@ -9,8 +9,10 @@
 
 use super::download_url::build_download_url;
 use crate::config::SdkConfig;
+use crate::i18n;
+use crate::report::err;
 use crate::version::ResolvedVersion;
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use sdkm_util::builtin::find_seed_by_dedicated;
 use sdkm_util::sdk::SdkId;
 
@@ -54,7 +56,7 @@ impl DownloadPlanner for DirectDownloadPlanner {
             .download_url
             .clone()
             .filter(|url| !url.trim().is_empty())
-            .ok_or_else(|| anyhow!("[Download] direct URL is missing for `{}`", ctx.sdk))?;
+            .ok_or_else(|| err(i18n::direct_url_missing(ctx.sdk.as_str()), i18n::context_locale()))?;
         Ok(DownloadPlan {
             primary_url,
             fallback_url: render_fallback(ctx),
@@ -106,17 +108,9 @@ fn render_fallback(ctx: &DownloadContext<'_>) -> Option<String> {
 }
 
 fn unavailable_error(ctx: &DownloadContext<'_>) -> anyhow::Error {
-    let sdk_name = ctx.sdk;
+    let sdk_name = ctx.sdk.to_string();
     let version = &ctx.resolved.full_version;
-    anyhow!(
-        "`{}` has no download_url configured and cannot be installed remotely. \
-         This is a local switch-only SDK — place the version dir at `store/{}/{}` manually, \
-         or set a download_url via `sdkm config set sdk.{}.download_url <url>`.",
-        sdk_name,
-        sdk_name,
-        version,
-        sdk_name
-    )
+    err(i18n::switch_only_sdk(&sdk_name, version), i18n::context_locale())
 }
 
 fn non_empty(value: Option<&str>) -> bool {

@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -42,7 +42,10 @@ pub fn create_symlink<P: AsRef<Path>, Q: AsRef<Path>>(original: &P, link: &Q) ->
     let original_path = original.as_ref();
     let link_path = link.as_ref();
     if !original_path.exists() {
-        return Err(anyhow!("original path `{}` does not exist", original_path.display()));
+        return Err(crate::report::err(
+            crate::i18n::symlink_original_missing(&original_path.display().to_string()),
+            crate::i18n::context_locale(),
+        ));
     }
     // 链接路径已存在时先删除：用 symlink_metadata（不跟随），断链也能检测到
     if let Ok(meta) = fs::symlink_metadata(link_path) {

@@ -7,11 +7,13 @@
 
 use crate::config::{rollback_config, take_config_snapshot};
 use crate::env::report_env_actions;
+use crate::i18n;
 use crate::link::symlink::remove_symlink;
 use crate::manager::SdkManager;
 use crate::project_config::find_project_config;
+use crate::report::{err, lctx};
 use crate::version::match_installed_version;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use sdkm_util::path::get_installed_sdks_dir;
 use sdkm_util::sdk::SdkId;
 use std::fs;
@@ -40,18 +42,19 @@ impl SdkManager {
     pub fn resolve_uninstall_target(&self, sdk: &SdkId, version_input: &str) -> Result<ResolvedUninstall> {
         let versions = self.list_local_sdk_versions(sdk)?;
         if versions.is_empty() {
-            bail!("No installed versions for `{}`. Nothing to uninstall.", sdk);
+            return Err(err(i18n::nothing_to_uninstall(sdk.as_str()), self.sink.locale()));
         }
 
         // 模糊匹配本地已装版本（复用 fuzzy 核心，找不到匹配内部带 did-you-mean）
         let version_strings: Vec<String> = versions.iter().map(|v| v.sdk_version.clone()).collect();
-        let matched = match_installed_version(sdk, &version_strings, version_input)?;
+        let matched = match_installed_version(sdk, &version_strings, version_input, self.sink.locale())?;
         let target_version = matched.full_version;
 
-        let target_item = versions.iter().find(|v| v.sdk_version == target_version).context(format!(
-            "local not found `{}` version `{}`, please check store dir",
-            sdk, target_version
-        ))?;
+        let target_item = lctx(
+            versions.iter().find(|v| v.sdk_version == target_version),
+            i18n::local_version_not_found_short(sdk.as_str(), &target_version),
+            self.sink.locale(),
+        )?;
         let is_active = target_item.is_active;
 
         // active 时是否有其他已装版本（取第一个，不做"最新"计算——提示告知具体版本号，
@@ -85,20 +88,21 @@ impl SdkManager {
     pub fn uninstall_sdk(&mut self, sdk: &SdkId, version_input: &str) -> Result<()> {
         let versions = self.list_local_sdk_versions(sdk)?;
         if versions.is_empty() {
-            bail!("No installed versions for `{}`. Nothing to uninstall.", sdk);
+            return Err(err(i18n::nothing_to_uninstall(sdk.as_str()), self.sink.locale()));
         }
 
         // 模糊匹配本地已装版本（复用 fuzzy 核心，找不到匹配内部带 did-you-mean）——
         // 执行段自查：调用端确认期间状态可能变化，不信任预检查结果
         let version_strings: Vec<String> = versions.iter().map(|v| v.sdk_version.clone()).collect();
-        let matched = match_installed_version(sdk, &version_strings, version_input)?;
+        let matched = match_installed_version(sdk, &version_strings, version_input, self.sink.locale())?;
         let target_version = matched.full_version;
 
         // 定位目标版本项
-        let target_item = versions.iter().find(|v| v.sdk_version == target_version).context(format!(
-            "local not found `{}` version `{}`, please check store dir",
-            sdk, target_version
-        ))?;
+        let target_item = lctx(
+            versions.iter().find(|v| v.sdk_version == target_version),
+            i18n::local_version_not_found_short(sdk.as_str(), &target_version),
+            self.sink.locale(),
+        )?;
         let target_sdk_dir = target_item.sdk_dir.clone();
         let is_active = target_item.is_active;
         info!(target = %target_version, active = is_active, path = %target_sdk_dir.display(), "uninstall target resolved");
@@ -115,27 +119,22 @@ impl SdkManager {
 
         // ── 卸载前只读检测（只提示不阻断）──
         if is_active {
-            self.sink.warning(format!(
-                "You are uninstalling the globally active version of `{sdk}`. \
-                 IDEs/non-shell tools using the global symlink may break until you switch."
-            ));
+            self.sink.warning_msg(i18n::uninstalling_active_warning(sdk.as_str()));
         }
         for path in Self::check_project_references(sdk, &target_version) {
-            self.sink.warning(format!(
-                "Project config '{}' pins {} = {}. After uninstall, `sdkm env` will fall back \
-                 to global/system for that project.",
-                path.display(),
-                sdk,
-                target_version
+            self.sink.warning_msg(i18n::project_pin_warning(
+                &path.display().to_string(),
+                sdk.as_str(),
+                &target_version,
             ));
         }
 
-        self.sink.info(format!("uninstalling `{sdk}` `{target_version}`..."));
+        self.sink.info_msg(i18n::uninstalling(sdk.as_str(), &target_version));
 
         if is_active {
             match &other_version {
                 Some(other) => {
-                    self.sink.info(format!("switching to {} {} before uninstall...", sdk, other));
+                    self.sink.info_msg(i18n::switching_before_uninstall(sdk.as_str(), other));
                     // switch 重建 symlink 指向新版本，PATH 加的是 symlink 路径非实路径，删旧版本目录安全无残留
                     self.switch_sdk_to_version(sdk, other)?;
                 }
@@ -154,15 +153,14 @@ impl SdkManager {
         self.cleanup_empty_sdk_store_dir(sdk)?;
 
         if removed && is_link {
-            self.sink
-                .success(format!("unlinked `{sdk}` version `{target_version}` (external install kept)"));
+            self.sink.success_msg(i18n::unlink_success(sdk.as_str(), &target_version));
         } else if removed {
-            self.sink
-                .success(format!("uninstall `{sdk}` version `{target_version}` success!"));
+            self.sink.success_msg(i18n::uninstall_success(sdk.as_str(), &target_version));
         } else {
-            self.sink.warning(format!(
-                "uninstall `{sdk}` `{target_version}` partially complete: version directory remains at `{}` (may be locked by another process or antivirus), please remove it manually",
-                target_sdk_dir.display()
+            self.sink.warning_msg(i18n::uninstall_partial(
+                sdk.as_str(),
+                &target_version,
+                &target_sdk_dir.display().to_string(),
             ));
         }
         Ok(())
@@ -173,8 +171,7 @@ impl SdkManager {
     /// 尽力而为：symlink/PATH/env 清理失败仅 warning 不中断后续步骤；
     /// 仅 config（current_version=None）写入失败时回滚并 bail（避免残留指向已删版本的幽灵 current）。
     pub(crate) fn cleanup_sdk_environment(&mut self, sdk: &SdkId) -> Result<()> {
-        self.sink
-            .info(format!("cleaning up `{sdk}` environment (symlink/PATH/env/current_version)..."));
+        self.sink.info_msg(i18n::cleaning_sdk_env(sdk.as_str()));
         let symlink_root = self.config.resolved_symlink_dir()?;
         let sdk_symlink_dir = PathBuf::from(symlink_root).join(sdk.to_string());
 
@@ -191,11 +188,14 @@ impl SdkManager {
         match remove_symlink(&sdk_symlink_dir) {
             Err(e) => {
                 warn!(path = %sdk_symlink_dir.display(), error = %e, "failed to remove symlink during uninstall");
-                self.sink
-                    .warning(format!("failed to remove symlink `{}`: {}", sdk_symlink_dir.display(), e));
+                self.sink.warning_msg(i18n::remove_symlink_failed(
+                    &sdk_symlink_dir.display().to_string(),
+                    &e.to_string(),
+                ));
             }
             Ok(true) => {
-                self.sink.detail(format!("removed symlink at {}", sdk_symlink_dir.display()));
+                self.sink
+                    .detail_msg(i18n::symlink_removed(&sdk_symlink_dir.display().to_string()));
             }
             Ok(false) => {}
         }
@@ -206,7 +206,7 @@ impl SdkManager {
             Err(e) => {
                 warn!(path = %main_bin.display(), error = %e, "failed to remove main path during uninstall");
                 self.sink
-                    .warning(format!("failed to remove main path `{}`: {}", main_bin.display(), e));
+                    .warning_msg(i18n::remove_main_path_failed(&main_bin.display().to_string(), &e.to_string()));
             }
             Ok(actions) => report_env_actions(self.sink.as_ref(), &actions),
         }
@@ -216,7 +216,7 @@ impl SdkManager {
                 Err(e) => {
                     warn!(path = %extra_bin.display(), error = %e, "failed to remove extra path during uninstall");
                     self.sink
-                        .warning(format!("failed to remove extra path `{}`: {}", extra_bin.display(), e));
+                        .warning_msg(i18n::remove_extra_path_failed(&extra_bin.display().to_string(), &e.to_string()));
                 }
                 Ok(actions) => report_env_actions(self.sink.as_ref(), &actions),
             }
@@ -227,7 +227,7 @@ impl SdkManager {
             match self.env_operation.unset_sdk_env(key) {
                 Err(e) => {
                     warn!(key, error = %e, "failed to unset env during uninstall");
-                    self.sink.warning(format!("failed to unset env `{key}`: {e}"));
+                    self.sink.warning_msg(i18n::unset_env_failed(key, &e.to_string()));
                 }
                 Ok(actions) => report_env_actions(self.sink.as_ref(), &actions),
             }
@@ -241,9 +241,9 @@ impl SdkManager {
         }
         if let Err(e) = self.config.write_to_disk() {
             warn!(error = %format!("{e:#}"), "failed to persist config after uninstall");
-            self.sink.warning("failed to write config, rolling back...".to_string());
+            self.sink.warning_msg(i18n::write_rolling_back_lower());
             let _ = rollback_config(&snapshot);
-            bail!("failed to persist config after uninstall: {}", e);
+            return Err(err(i18n::persist_config_failed(&e.to_string()), self.sink.locale()));
         }
         Ok(())
     }
@@ -254,16 +254,18 @@ impl SdkManager {
         let meta = match fs::symlink_metadata(dir) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
-            Err(e) => return Err(e).with_context(|| format!("failed to inspect `{}`", dir.display())),
+            Err(e) => {
+                return Err(e).context(i18n::remove_inspect_failed(&dir.display().to_string()).at(self.sink.locale()));
+            }
         };
         if meta.file_type().is_symlink() {
-            self.sink
-                .info(format!("removing version link: {} (external install is kept)", dir.display()));
+            self.sink.info_msg(i18n::removing_version_link(&dir.display().to_string()));
             return match crate::import::remove_link_entry(dir) {
                 Ok(()) => Ok(true),
                 Err(e) => {
-                    self.sink.warning(format!("failed to remove link `{}`: {e}", dir.display()));
-                    self.sink.detail(format!("please remove it manually: {}", dir.display()));
+                    self.sink
+                        .warning_msg(i18n::remove_link_failed(&dir.display().to_string(), &e.to_string()));
+                    self.sink.detail_msg(i18n::remove_manually(&dir.display().to_string()));
                     Ok(false)
                 }
             };
@@ -271,7 +273,7 @@ impl SdkManager {
         if !meta.is_dir() {
             return Ok(true);
         }
-        self.sink.info(format!("removing version directory: {}", dir.display()));
+        self.sink.info_msg(i18n::removing_version_dir(&dir.display().to_string()));
         // Windows 上目录可能被杀毒/索引/进程短暂锁定，重试几次通常可恢复
         let mut last_err: Option<io::Error> = None;
         for attempt in 0..3u32 {
@@ -287,15 +289,12 @@ impl SdkManager {
                 }
             }
         }
-        self.sink.warning(format!(
-            "failed to remove directory `{}` (may be locked by another process or antivirus)",
-            dir.display()
-        ));
+        self.sink.warning_msg(i18n::remove_dir_locked(&dir.display().to_string()));
         warn!(path = %dir.display(), error = ?last_err.as_ref().map(|e| e.to_string()), "version directory removal failed");
         if let Some(e) = last_err {
-            self.sink.detail(format!("reason: {e}"));
+            self.sink.detail_msg(i18n::remove_dir_reason(&e.to_string()));
         }
-        self.sink.detail(format!("please remove it manually: {}", dir.display()));
+        self.sink.detail_msg(i18n::remove_manually(&dir.display().to_string()));
         Ok(false)
     }
 
@@ -311,8 +310,10 @@ impl SdkManager {
                 })
                 .unwrap_or(false);
             if is_empty && let Err(e) = fs::remove_dir_all(&sdk_store) {
-                self.sink
-                    .warning(format!("failed to remove empty store dir `{}`: {}", sdk_store.display(), e));
+                self.sink.warning_msg(i18n::remove_empty_store_failed(
+                    &sdk_store.display().to_string(),
+                    &e.to_string(),
+                ));
             }
         }
         Ok(())
@@ -328,7 +329,11 @@ impl SdkManager {
         // pin 可能是模糊值（如 "21"：用户手写 .sdkm.toml），不能精确比较——
         // 把被卸载版本当候选池、pin 当输入做模糊匹配，命中即视为引用
         match project_cfg.pins.get(&sdk.to_string()) {
-            Some(pin) if match_installed_version(sdk, &[version.to_string()], pin).is_ok() => vec![path],
+            Some(pin)
+                if match_installed_version(sdk, &[version.to_string()], pin, crate::i18n::context_locale()).is_ok() =>
+            {
+                vec![path]
+            }
             _ => Vec::new(),
         }
     }

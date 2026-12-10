@@ -6,6 +6,7 @@
 //! tokio::sync 的 channel runtime 无关（官方文档明确）：发送端 unbounded_send 是
 //! 纯同步方法（后台线程直接调），接收端 recv() 在 gpui 自己的执行器上 await 即可。
 
+use sdkm_core::i18n::Locale;
 use sdkm_core::report::{CoreEvent, EventSink, ProgressHandle, ProgressKind};
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -53,14 +54,17 @@ pub struct GuiSink {
     next_id: std::sync::atomic::AtomicU64,
     /// 取消标志（安装等长任务；None = 不可取消）
     cancel: Option<Arc<AtomicBool>>,
+    /// core 消息语言（gui.toml 偏好；任务派发时快照）
+    locale: Locale,
 }
 
 impl GuiSink {
-    pub fn with_cancel(tx: UnboundedSender<GuiEvent>, cancel: Option<Arc<AtomicBool>>) -> Self {
+    pub fn with_cancel(tx: UnboundedSender<GuiEvent>, cancel: Option<Arc<AtomicBool>>, locale: Locale) -> Self {
         Self {
             tx,
             next_id: std::sync::atomic::AtomicU64::new(1),
             cancel,
+            locale,
         }
     }
 }
@@ -68,6 +72,10 @@ impl GuiSink {
 impl EventSink for GuiSink {
     fn emit(&self, ev: CoreEvent) {
         let _ = self.tx.send(GuiEvent::Core(ev));
+    }
+
+    fn locale(&self) -> Locale {
+        self.locale
     }
 
     fn progress(&self, kind: ProgressKind, title: String) -> Box<dyn ProgressHandle> {

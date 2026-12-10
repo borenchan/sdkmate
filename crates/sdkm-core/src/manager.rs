@@ -1,5 +1,6 @@
 use crate::config::SdkmConfig;
 use crate::env::{EnvOperation, OsEnvOperation};
+use crate::i18n;
 use crate::report::EventSink;
 use sdkm_util::path::get_sdkm_config_path;
 use sdkm_util::sdk::SdkId;
@@ -43,12 +44,10 @@ impl SdkManager {
     pub fn match_valid_sdk(&self, sdk_name: &str) -> anyhow::Result<SdkId> {
         let sdk = SdkId::from_str(sdk_name)?;
         if !self.config.exist_sdk(&sdk) {
-            anyhow::bail!(
-                "Unregistered SDK `{}`. Register it with: `sdkm config add-sdk {}` \
-                 (add `--download-url <url>` for remote install, or omit for a local switch-only SDK).",
-                sdk,
-                sdk
-            )
+            return Err(crate::report::err(
+                i18n::unregistered_sdk_register(sdk.as_str()),
+                self.sink.locale(),
+            ));
         }
         Ok(sdk)
     }

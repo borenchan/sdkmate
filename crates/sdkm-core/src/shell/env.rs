@@ -264,7 +264,7 @@ impl SdkManager {
             return None;
         }
         let version_strings: Vec<String> = versions.iter().map(|v| v.sdk_version.clone()).collect();
-        let matched = match match_installed_version(&sdk, &version_strings, version_input) {
+        let matched = match match_installed_version(&sdk, &version_strings, version_input, self.sink.locale()) {
             Ok(m) => m,
             Err(e) => {
                 self.sink.error(format!("project config: `{name}` {e}"));

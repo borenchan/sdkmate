@@ -2,11 +2,12 @@ use crate::config::SdkConfig;
 use crate::config::SdkmConfig;
 use crate::env::report_env_actions;
 use crate::env::split_path_entries;
+use crate::i18n::{self, Msg};
 use crate::link::symlink::{create_symlink, read_symlink_target, remove_symlink};
 use crate::manager::SdkManager;
-use crate::report::EventSink;
+use crate::report::{EventSink, err};
 use crate::version::match_installed_version;
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use sdkm_util::builtin::primary_executables_for;
 use sdkm_util::config_helper::PLACEHOLDER_SDK_DIR;
 use sdkm_util::consts::BugReportError;
@@ -39,9 +40,9 @@ struct SwitchSnapshot {
 /// 回滚不可恢复的项目：记录对用户的影响描述和修复建议
 struct RollbackFailure {
     /// 对用户的影响描述
-    description: String,
+    description: Msg,
     /// 建议用户采取的下一步行动
-    suggestion: &'static str,
+    suggestion: Msg,
 }
 
 // ── try_step! 宏：执行操作，失败时自动回滚并提前返回 ──
@@ -53,16 +54,21 @@ macro_rules! try_step {
         match $expr {
             Err(e) => {
                 warn!(error = %format!("{e:#}"), "switch step failed, rolling back");
-                $manager.sink.warning(format!($msg $(, $fmt_arg)*));
+                $manager.sink.warning_msg($msg);
                 rollback($snapshot, $manager)?;
                 // 已知权限错误（access denied 5 / EACCES 13、privilege not held 1314）属用户环境问题，
                 // 提示自行解决；其余未知错误标记 bug report
-                let is_perm = e.downcast_ref::<io::Error>()
+                let is_perm = e
+                    .downcast_ref::<io::Error>()
                     .and_then(|ie| ie.raw_os_error())
                     .map_or(false, |code| matches!(code, 5 | 13 | 1314));
                 if is_perm {
-                    let hint = if cfg!(windows) { "run sdkm as administrator" } else { "check permissions" };
-                    bail!("{}: {hint}", e);
+                    let hint = if cfg!(windows) {
+                        i18n::perm_hint_windows()
+                    } else {
+                        i18n::perm_hint_unix()
+                    };
+                    return Err(anyhow::anyhow!("{}: {}", e, hint.at($manager.sink.locale())));
                 }
                 return Err(BugReportError::wrap(e));
             }
@@ -78,22 +84,19 @@ impl SdkManager {
     pub fn resolve_installed_version(&self, sdk: &SdkId, version_input: &str) -> Result<ResolvedLocalVersion> {
         let versions = self.list_local_sdk_versions(sdk)?;
         if versions.is_empty() {
-            bail!(
-                "`{}` has no installed versions. Install it first (`sdkm install {} {}`)",
-                sdk,
-                sdk,
-                version_input
-            );
+            return Err(err(
+                i18n::no_installed_versions_install(sdk.as_str(), version_input),
+                self.sink.locale(),
+            ));
         }
         let version_strings: Vec<String> = versions.iter().map(|v| v.sdk_version.clone()).collect();
-        let matched = match_installed_version(sdk, &version_strings, version_input)?;
+        let matched = match_installed_version(sdk, &version_strings, version_input, self.sink.locale())?;
         // 断链版本不可 pin（use 与 switch 同门槛）：外部目录已不存在，激活必失败
         if versions.iter().any(|v| v.sdk_version == matched.full_version && v.is_broken) {
-            bail!(
-                "`{}` version `{}` is a broken link (external directory no longer exists); relink or uninstall it first",
-                sdk,
-                matched.full_version
-            );
+            return Err(err(
+                i18n::broken_link_pin(sdk.as_str(), &matched.full_version),
+                self.sink.locale(),
+            ));
         }
         Ok(ResolvedLocalVersion {
             version: matched.full_version,
@@ -110,32 +113,37 @@ impl SdkManager {
         // 模糊匹配本地已安装版本(与 install 共用核心)——执行段自查：
         // 调用端确认期间状态可能变化（版本被删/新增），不信任预检查结果
         let version_strings: Vec<String> = versions.iter().map(|v| v.sdk_version.clone()).collect();
-        let matched = match_installed_version(sdk, &version_strings, sdk_version)?;
+        let matched = match_installed_version(sdk, &version_strings, sdk_version, self.sink.locale())?;
         let target_version = matched.full_version;
         info!(target = %target_version, fuzzy = matched.fuzzy_matched, "switch target resolved");
 
         let is_active = versions.iter().any(|v| v.is_active && v.sdk_version == target_version);
         if is_active {
             info!("target version already active");
-            self.sink
-                .success(format!("switch sdk `{sdk}` to version `{target_version}` success!"));
+            self.sink.success_msg(i18n::switch_success(sdk.as_str(), &target_version));
             return Ok(());
         }
-        let current_version_sdk = versions.into_iter().find(|v| v.sdk_version == target_version).context(format!(
-            "local not found `{sdk}` version `{target_version}`, please check store dir or install the version!"
-        ))?;
+        let current_version_sdk = crate::report::lctx(
+            versions.into_iter().find(|v| v.sdk_version == target_version),
+            i18n::local_version_not_found(sdk.as_str(), &target_version),
+            self.sink.locale(),
+        )?;
 
         // 断链版本（Link 导入的外部目录被移走/删除）不可激活：PATH 会指向不存在的目录
         if current_version_sdk.is_broken {
-            bail!(
-                "`{sdk}` version `{target_version}` is a broken link (external directory `{}` no longer exists); \
-                 relink it, switch to another version, or uninstall it to remove the reference",
-                current_version_sdk
-                    .link_target
-                    .as_deref()
-                    .unwrap_or(Path::new("(unknown)"))
-                    .display()
-            );
+            return Err(err(
+                i18n::broken_link_switch(
+                    sdk.as_str(),
+                    &target_version,
+                    &current_version_sdk
+                        .link_target
+                        .as_deref()
+                        .unwrap_or(Path::new("(unknown)"))
+                        .display()
+                        .to_string(),
+                ),
+                self.sink.locale(),
+            ));
         }
 
         let symlink_root_dir = self.config.resolved_symlink_dir()?;
@@ -176,12 +184,11 @@ impl SdkManager {
             create_symlink(&current_version_sdk.sdk_dir, &sdk_symlink_dir),
             &snapshot,
             self,
-            "Failed to create symlink, rolling back..."
+            i18n::create_symlink_rolling_back()
         );
-        self.sink.info(format!(
-            "success create symlink, link path: {} original path: {}",
-            sdk_symlink_dir.display(),
-            current_version_sdk.sdk_dir.display()
+        self.sink.info_msg(i18n::symlink_created(
+            &sdk_symlink_dir.display().to_string(),
+            &current_version_sdk.sdk_dir.display().to_string(),
         ));
         debug!(link = %sdk_symlink_dir.display(), target = %current_version_sdk.sdk_dir.display(), "symlink updated");
 
@@ -198,7 +205,7 @@ impl SdkManager {
                 self.env_operation.set_sdk_envs(&extra_envs),
                 &snapshot,
                 self,
-                "Failed to set env vars, rolling back..."
+                i18n::set_env_rolling_back()
             );
             report_env_actions(self.sink.as_ref(), &actions);
         }
@@ -209,7 +216,7 @@ impl SdkManager {
                 self.env_operation.add_sdk_path(sdk_symlink_bin_cow.as_ref()),
                 &snapshot,
                 self,
-                "Failed to add main path, rolling back..."
+                i18n::add_main_path_rolling_back()
             );
             report_env_actions(self.sink.as_ref(), &actions);
             snapshot.added_path_entries.push(sdk_symlink_bin_cow.to_string());
@@ -225,14 +232,13 @@ impl SdkManager {
                         self.env_operation.add_sdk_path(extra_bin_cow.as_ref()),
                         &snapshot,
                         self,
-                        "Failed to add extra path `{}`, rolling back...",
-                        extra_path
+                        i18n::add_extra_path_rolling_back(extra_path)
                     );
                     report_env_actions(self.sink.as_ref(), &actions);
                     snapshot.added_path_entries.push(extra_bin_cow.to_string());
                 }
             } else {
-                self.sink.warning(format!("extra_path `{extra_path}` does not exist, skipping"));
+                self.sink.warning_msg(i18n::extra_path_missing(extra_path));
             }
         }
 
@@ -242,33 +248,27 @@ impl SdkManager {
             sdk_conf_mut.current_version = Some(target_version.clone());
         }
         try_step!(
-            self.config.write_to_disk(),
+            i18n::with_locale(self.sink.locale(), || self.config.write_to_disk()),
             &snapshot,
             self,
-            "Failed to write config, rolling back..."
+            i18n::write_rolling_back()
         );
 
         // ── Phase 4: 成功完成 ──
         info!(target = %target_version, "switch completed");
         // hook 已注入时按回车（prompt 触发 sdkm env 重建 PATH）即生效；未注入（手动 eval 场景）仍需重启
         if add_to_path {
-            self.sink.info(
-                "PATH has been updated. Press Enter to apply, or restart your terminal if hooks are not installed."
-                    .to_string(),
-            );
+            self.sink.info_msg(i18n::path_updated_hint());
         } else {
             // add_to_path=false（如 Tomcat）：PATH 不变，告知从软链目录启动
             let launch_dir = match sdk_bin_dir.as_deref().filter(|b| !b.is_empty()) {
                 Some(bin) => sdk_symlink_dir.join(bin),
                 None => sdk_symlink_dir.clone(),
             };
-            self.sink.info(format!(
-                "`{sdk}` is not added to PATH. Launch it from: {}",
-                launch_dir.display()
-            ));
+            self.sink
+                .info_msg(i18n::not_added_to_path(sdk.as_str(), &launch_dir.display().to_string()));
         }
-        self.sink
-            .success(format!("switch sdk `{sdk}` to version `{target_version}` success!"));
+        self.sink.success_msg(i18n::switch_success(sdk.as_str(), &target_version));
         Ok(())
     }
 
@@ -320,12 +320,8 @@ impl SdkManager {
     /// 处理 PATH 冲突：仅警告，不移除任何 PATH 条目
     /// sdkm 路径前置添加（最高优先级），冲突路径自然被覆盖
     fn handle_path_conflicts(&self, sdk: &SdkId, conflicts: &[String]) -> Result<()> {
-        for conflict in conflicts {
-            self.sink
-                .warning(format!("Found existing SDK[{sdk}] path at '{conflict}' in PATH."));
-        }
-        self.sink
-            .info("sdkm's path has highest priority, these conflicts won't affect your usage.".to_string());
+        // 冲突说明与优先级安抚合并为一条警告（同一件事，GUI 一条 toast 说完）
+        self.sink.warning_msg(i18n::path_conflicts(sdk.as_str(), conflicts));
         Ok(())
     }
 }
@@ -335,14 +331,13 @@ impl SdkManager {
 /// 回滚符号链接：删除新链接，恢复旧链接（如果旧链接存在）
 fn rollback_symlink(snapshot: &SwitchSnapshot, sink: &dyn EventSink) -> Result<()> {
     if remove_symlink(&snapshot.symlink_path)? {
-        sink.detail(format!("removed symlink at {}", snapshot.symlink_path.display()));
+        sink.detail_msg(i18n::symlink_removed(&snapshot.symlink_path.display().to_string()));
     }
     if let Some(old_target) = &snapshot.old_symlink_target {
         create_symlink(old_target, &snapshot.symlink_path)?;
-        sink.info(format!(
-            "success create symlink, link path: {} original path: {}",
-            snapshot.symlink_path.display(),
-            old_target.display()
+        sink.info_msg(i18n::symlink_created(
+            &snapshot.symlink_path.display().to_string(),
+            &old_target.display().to_string(),
         ));
     }
     Ok(())
@@ -393,38 +388,37 @@ fn rollback(snapshot: &SwitchSnapshot, manager: &mut SdkManager) -> Result<()> {
     // 按反向顺序回滚：config → paths → envs → symlink
     if rollback_config(snapshot, manager).is_err() {
         failures.push(RollbackFailure {
-            description: "Config file may be inconsistent with actual state.".into(),
-            suggestion: "Run `sdkm switch <sdk> <version>` again to auto-fix.",
+            description: i18n::rollback_config_desc(),
+            suggestion: i18n::rollback_config_suggestion(),
         });
     }
     if rollback_paths(snapshot, manager).is_err() {
         failures.push(RollbackFailure {
-            description: format!("PATH has stale entries for {}.", snapshot.symlink_path.display()),
-            suggestion: "Restart your terminal or run `sdkm switch` again.",
+            description: i18n::rollback_path_desc(&snapshot.symlink_path.display().to_string()),
+            suggestion: i18n::rollback_path_suggestion(),
         });
     }
     if rollback_envs(snapshot, manager).is_err() {
         failures.push(RollbackFailure {
-            description: "Environment variables (e.g. JAVA_HOME) may point to wrong path.".into(),
-            suggestion: "Check your system environment variables settings.",
+            description: i18n::rollback_env_desc(),
+            suggestion: i18n::rollback_env_suggestion(),
         });
     }
     if rollback_symlink(snapshot, manager.sink.as_ref()).is_err() {
         failures.push(RollbackFailure {
-            description: format!(
-                "Symlink at {} could not be restored — SDK may be unavailable.",
-                snapshot.symlink_path.display()
-            ),
-            suggestion: "Try `sdkm switch <sdk> <version>` again or check the symlink manually.",
+            description: i18n::rollback_symlink_desc(&snapshot.symlink_path.display().to_string()),
+            suggestion: i18n::rollback_symlink_suggestion(),
         });
     }
 
     if !failures.is_empty() {
-        manager.sink.warning("Switch failed and rollback was incomplete:".to_string());
+        manager.sink.warning_msg(i18n::rollback_incomplete());
         for f in &failures {
-            warn!(description = %f.description, suggestion = f.suggestion, "switch rollback incomplete");
-            manager.sink.detail(format!("• {}", f.description));
-            manager.sink.detail(format!("  → {}", f.suggestion));
+            let desc = f.description.clone().at(manager.sink.locale());
+            let sugg = f.suggestion.clone().at(manager.sink.locale());
+            warn!(description = %desc, suggestion = %sugg, "switch rollback incomplete");
+            manager.sink.detail(format!("• {}", desc));
+            manager.sink.detail(format!("  → {}", sugg));
         }
     }
 
