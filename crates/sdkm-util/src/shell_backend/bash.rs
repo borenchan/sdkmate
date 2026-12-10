@@ -16,11 +16,27 @@ _sdkm_hook() {{
 }}
 # Save startup PATH once (skip if already set, so re-sourcing the profile keeps base)
 [ -z "${{{env_base_path}:-}}" ] && export {env_base_path}="$PATH"
-# Register into PROMPT_COMMAND (dedup)
-case ":${{PROMPT_COMMAND:-}}:" in
-    *":_sdkm_hook:"*) ;;
-    *) PROMPT_COMMAND="_sdkm_hook${{PROMPT_COMMAND:+:$PROMPT_COMMAND}}" ;;
-esac
+# Repair legacy invalid ':' join from older sdkm (re-source self-heal)
+if [[ "${{PROMPT_COMMAND:-}}" == _sdkm_hook:* ]]; then
+    PROMPT_COMMAND="${{PROMPT_COMMAND#_sdkm_hook:}}"
+fi
+# Register into PROMPT_COMMAND (dedup; bash 5.1+ arrays append an element, older strings join with ';')
+if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    # Per-element ';' boundary match: IFS-independent, no substring false positives
+    __sdkm_hook_found=
+    for __sdkm_pc in "${{PROMPT_COMMAND[@]:-}}"; do
+        case ";${{__sdkm_pc}};" in
+            *";_sdkm_hook;"*) __sdkm_hook_found=1 ;;
+        esac
+    done
+    [ -z "$__sdkm_hook_found" ] && PROMPT_COMMAND+=(_sdkm_hook)
+    unset __sdkm_hook_found __sdkm_pc
+else
+    case ";${{PROMPT_COMMAND:-}};" in
+        *";_sdkm_hook;"*) ;;
+        *) PROMPT_COMMAND="_sdkm_hook${{PROMPT_COMMAND:+;$PROMPT_COMMAND}}" ;;
+    esac
+fi
 _sdkm_hook
 "#
     )

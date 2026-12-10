@@ -38,6 +38,37 @@ mod tests {
         }
     }
 
+    /// 🔴 bash 守卫：PROMPT_COMMAND 是被执行的命令串，不是 PATH 类列表——`:` 拼接会拼出
+    /// `_sdkm_hook:xxx` 无效命令（issue #64，openEuler/CentOS 预置场景）；bash 5.1+ 数组值
+    /// 必须追加元素（字符串赋值会落到元素 0，破坏其余元素）；数组去重必须逐元素比较
+    /// （`[*]` 连接依赖 IFS，自定义 IFS 会令去重失效；空格 token 匹配会误判抑制注册）。
+    #[test]
+    fn bash_hook_prompt_command_semicolon_and_array() {
+        let script = generate_hook_script(Shell::Bash);
+        assert!(
+            !script.contains(":+:$PROMPT_COMMAND"),
+            "bash hook 禁用 : 拼接 PROMPT_COMMAND（产生无效命令）"
+        );
+        assert!(script.contains(":+;$PROMPT_COMMAND"), "bash hook 字符串值必须用 ; 拼接");
+        assert!(script.contains(";_sdkm_hook;"), "bash hook 去重边界必须与 ; 拼接一致");
+        assert!(
+            script.contains("PROMPT_COMMAND+=(_sdkm_hook)"),
+            "bash 5.1+ 数组值必须追加元素而非字符串赋值"
+        );
+        assert!(
+            !script.contains("PROMPT_COMMAND[*]"),
+            "数组去重禁用 IFS 依赖的 [*] 连接（自定义 IFS 会令去重永久失效）"
+        );
+        assert!(
+            script.contains("\"${PROMPT_COMMAND[@]:-}\""),
+            "数组去重必须逐元素比较（nounset 安全展开）"
+        );
+        assert!(
+            script.contains("${PROMPT_COMMAND#_sdkm_hook:}"),
+            "bash hook 必须保留旧版 : 拼接前缀自愈块"
+        );
+    }
+
     /// 🔴 fish 守卫：必须用 `| source` 消费多行脚本，绝不能用 `eval (`——命令替换按换行拆参 +
     /// eval 空格连接会把多行脚本压成一行（注释吞行/if-end 破坏/多行 set 静默合并）。
     #[test]
