@@ -8,12 +8,13 @@
 // - 替换前权限预检；全程 rename 不 delete（Windows 允许 rename 正在运行的 exe）。
 // - 替换后逐个 spawn `--version` 验证；失败恢复原文件。
 
+use crate::i18n;
 use crate::install::downloader::{build_download_client, build_reqwest_client, download_best};
 use crate::install::extractor::extract_archive;
 use crate::manager::SdkManager;
-use crate::report::ProgressKind;
+use crate::report::{ProgressKind, err, lctx};
 use crate::runtime::run_blocking;
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use sdkm_util::consts::SDKM_TMP_DIR;
 use sdkm_util::path::get_sdkm_home;
 use serde::Deserialize;
@@ -110,48 +111,42 @@ impl SdkManager {
 
     /// 拉取 GitHub 最新 release（token 只注入本请求，避免下载时把 token 发给镜像第三方）
     async fn fetch_latest_release(&self) -> Result<Release> {
-        self.sink.info("checking latest release from GitHub...".to_string());
-        let client = build_reqwest_client(&self.config.network)?;
+        self.sink.info_msg(i18n::checking_latest());
+        let client = build_reqwest_client(&self.config.network, self.sink.locale())?;
         info!(url = RELEASES_API, "update check request");
         let mut req = client.get(RELEASES_API).header("Accept", "application/vnd.github+json");
         if let Some(token) = &self.config.network.github_token {
             req = req.header("Authorization", format!("Bearer {}", token));
         }
-        let resp = req.send().await.context("Failed to query GitHub releases API")?;
+        let resp = lctx(req.send().await, i18n::gh_api_query_failed(), self.sink.locale())?;
         let status = resp.status();
         if !status.is_success() {
-            bail!(
-                "GitHub API returned HTTP {} (rate limited? set github_token in config.toml)",
-                status
-            );
+            return Err(err(i18n::gh_api_http(&status.to_string()), self.sink.locale()));
         }
-        resp.json().await.context("Failed to parse latest release JSON")
+        lctx(resp.json().await, i18n::gh_latest_parse_failed(), self.sink.locale())
     }
 
     /// 拉取发布列表（回退挑选目标版本用）
     async fn fetch_releases(&self) -> Result<Vec<Release>> {
-        self.sink.info("querying GitHub releases...".to_string());
-        let client = build_reqwest_client(&self.config.network)?;
+        self.sink.info_msg(i18n::querying_releases());
+        let client = build_reqwest_client(&self.config.network, self.sink.locale())?;
         info!(url = RELEASES_LIST_API, "update rollback query request");
         let mut req = client.get(RELEASES_LIST_API).header("Accept", "application/vnd.github+json");
         if let Some(token) = &self.config.network.github_token {
             req = req.header("Authorization", format!("Bearer {}", token));
         }
-        let resp = req.send().await.context("Failed to query GitHub releases API")?;
+        let resp = lctx(req.send().await, i18n::gh_api_query_failed(), self.sink.locale())?;
         let status = resp.status();
         if !status.is_success() {
-            bail!(
-                "GitHub API returned HTTP {} (rate limited? set github_token in config.toml)",
-                status
-            );
+            return Err(err(i18n::gh_api_http(&status.to_string()), self.sink.locale()));
         }
-        resp.json().await.context("Failed to parse releases JSON")
+        lctx(resp.json().await, i18n::gh_releases_parse_failed(), self.sink.locale())
     }
 
     /// 挑选回退目标：版本低于当前、含所需组合包、版本号最大
     async fn fetch_previous_release(&self) -> Result<Release> {
-        let bundle = installed_binaries()?.bundle();
-        let wanted_asset = asset_name(bundle)?;
+        let bundle = i18n::with_locale(self.sink.locale(), installed_binaries)?.bundle();
+        let wanted_asset = i18n::with_locale(self.sink.locale(), || asset_name(bundle))?;
         let mut older: Vec<Release> = self
             .fetch_releases()
             .await?
@@ -162,20 +157,20 @@ impl SdkManager {
             .collect();
         // 高版本在前
         older.sort_by_key(|r| Reverse(parse_ver(strip_v(&r.tag_name))));
-        older.into_iter().next().with_context(|| {
-            format!(
-                "no older release contains `{}`; cannot roll back without breaking CLI/GUI version alignment",
-                wanted_asset
-            )
-        })
+        lctx(
+            older.into_iter().next(),
+            i18n::no_older_release(wanted_asset),
+            self.sink.locale(),
+        )
     }
 
     /// 异步自更新核心：查询 → 对齐检查 →（--check 到此为止）下载解压 → 替换验证
     /// 自更新入口（检查 GitHub release → 下载 → 替换 → 验证；runtime 由调用端持有）
     #[instrument(skip(self), err(Debug), fields(check, rollback))]
     pub async fn update_self_async(&self, check: bool, rollback: bool) -> Result<SelfUpdateOutcome> {
+        let locale = self.sink.locale();
         if check && rollback {
-            bail!("`--check` and `--rollback` are mutually exclusive");
+            return Err(err(i18n::check_rollback_exclusive(), locale));
         }
         let release = if rollback {
             self.fetch_previous_release().await?
@@ -185,46 +180,43 @@ impl SdkManager {
         let target_version = strip_v(&release.tag_name).to_string();
         info!(current = CURRENT_VERSION, target = %target_version, check, rollback, "self update started");
 
-        self.sink.detail(format!("current: v{}", CURRENT_VERSION));
-        self.sink.detail(format!("target:  v{}", target_version));
+        self.sink.detail_msg(i18n::current_version_detail(CURRENT_VERSION));
+        self.sink.detail_msg(i18n::target_version_detail(&target_version));
 
-        let binaries = installed_binaries()?;
+        let binaries = i18n::with_locale(locale, installed_binaries)?;
 
         // 升级：CLI/GUI 都已对齐到最新 → 无操作；--check 只报告
         if !rollback && all_at_version(&binaries, &target_version) {
-            self.sink.success(format!("sdkm is already up to date (v{})", target_version));
+            self.sink.success_msg(i18n::already_up_to_date(&target_version));
             return Ok(SelfUpdateOutcome::UpToDate {
                 version: target_version,
             });
         }
         if check {
-            self.sink
-                .info(format!("update available: v{} -> v{}", CURRENT_VERSION, target_version));
-            self.sink.info("run `sdkm self update` (without --check) to apply".to_string());
+            self.sink.info_msg(i18n::update_available(CURRENT_VERSION, &target_version));
+            self.sink.info_msg(i18n::update_apply_hint());
             return Ok(SelfUpdateOutcome::Checked { latest: target_version });
         }
 
         // ── 匹配平台产物（有 GUI 必须用 desktop 组合包）──
         let bundle = binaries.bundle();
-        let asset_name = asset_name(bundle)?;
-        let asset = release.assets.iter().find(|a| a.name == asset_name).with_context(|| {
-            format!(
-                "asset `{}` not found in release v{}; a CLI+GUI install must be updated together, \
-                 so this version cannot be applied without breaking version alignment",
-                asset_name, target_version
-            )
-        })?;
+        let asset_name = i18n::with_locale(locale, || asset_name(bundle))?;
+        let asset = lctx(
+            release.assets.iter().find(|a| a.name == asset_name),
+            i18n::asset_not_in_release(asset_name, &target_version),
+            locale,
+        )?;
         // GitHub 下载镜像/国内镜像候选（白名单域名展开，API 直链原样保留）
         let download_candidates = self.config.network.download_candidates(&asset.browser_download_url);
 
         // ── 权限预检：在 CLI 父目录试写（碰网络前挡权限失败）──
-        let exe_dir = binaries.cli.parent().context("CLI binary has no parent directory")?;
-        check_writable(exe_dir)?;
+        let exe_dir = lctx(binaries.cli.parent(), i18n::cli_no_parent(), locale)?;
+        i18n::with_locale(locale, || check_writable(exe_dir))?;
 
         // ── 下载 ──
         let home = get_sdkm_home()?;
         let work_dir = home.join(SDKM_TMP_DIR).join("self_update");
-        fs::create_dir_all(&work_dir).context("Failed to create self_update work directory")?;
+        lctx(fs::create_dir_all(&work_dir), i18n::work_dir_create_failed(), locale)?;
         let archive_path = work_dir.join(asset_name);
         let extract_dir = work_dir.join("extract");
         // 兜底清理：下载/解压中途失败（? 提前返回）时半截包与解压目录不留到下次
@@ -234,11 +226,11 @@ impl SdkManager {
             armed: true,
         };
 
-        self.sink.info(format!("downloading {}...", asset_name));
+        self.sink.info_msg(i18n::downloading_asset(asset_name));
         let pb = self
             .sink
-            .progress(ProgressKind::SelfUpdateDownload, "Downloading sdkm...".to_string());
-        let client = build_download_client(&self.config.network)?;
+            .progress(ProgressKind::SelfUpdateDownload, i18n::downloading_sdkm().at(locale));
+        let client = build_download_client(&self.config.network, locale)?;
         // 多候选单次尝试；单候选（最后一个兜底）允许 1 次重试
         let attempts = if download_candidates.len() > 1 { 1 } else { 2 };
         download_best(
@@ -250,7 +242,7 @@ impl SdkManager {
             attempts,
         )
         .await?;
-        pb.finish_with_message("download complete".to_string());
+        pb.finish_with_message(i18n::download_complete().at(locale));
         info!(asset = %asset_name, "self update download completed");
 
         // ── 解压取包内 .sdkm/ 下的二进制 ──
@@ -258,30 +250,30 @@ impl SdkManager {
             let dir = extract_dir.clone();
             let _ = run_blocking(move || fs::remove_dir_all(dir)).await;
         }
-        let ex_pb = self.sink.progress(ProgressKind::SelfUpdateExtract, "Extracting...".to_string());
+        let ex_pb = self
+            .sink
+            .progress(ProgressKind::SelfUpdateExtract, i18n::extracting_short().at(locale));
         // 解压是长阻塞段，走阻塞线程池；pb 随闭包移入并带回，外层继续收尾
         let archive = archive_path.clone();
         let dest = extract_dir.clone();
         let (res, ex_pb) = run_blocking(move || {
-            let r = extract_archive(&archive, &dest, ex_pb.as_ref());
-            (r, ex_pb)
+            i18n::with_locale(locale, || {
+                let r = extract_archive(&archive, &dest, ex_pb.as_ref());
+                (r, ex_pb)
+            })
         })
         .await?;
         res?;
-        ex_pb.finish_with_message("extraction complete".to_string());
+        ex_pb.finish_with_message(i18n::extraction_complete().at(locale));
         info!(dir = %extract_dir.display(), "self update archive extracted");
 
         let new_cli = extract_dir.join(".sdkm").join(cli_bin_name());
         if !new_cli.exists() {
-            bail!("extracted CLI binary not found at {}", new_cli.display());
+            return Err(err(i18n::extracted_cli_missing(&new_cli.display().to_string()), locale));
         }
         let new_gui = extract_dir.join(".sdkm").join(gui_bin_name());
         if binaries.gui.is_some() && !new_gui.exists() {
-            bail!(
-                "desktop bundle `{}` does not contain {}; refusing a CLI-only update",
-                asset_name,
-                gui_bin_name()
-            );
+            return Err(err(i18n::desktop_bundle_missing_gui(asset_name, gui_bin_name()), locale));
         }
 
         // ── 替换 + 验证（失败恢复原文件）──
@@ -289,7 +281,7 @@ impl SdkManager {
         if let Some(gui) = &binaries.gui {
             pairs.push((gui.clone(), new_gui));
         }
-        swap_binaries(&pairs, &target_version)?;
+        i18n::with_locale(locale, || swap_binaries(&pairs, &target_version))?;
         info!(target = %target_version, "self update binaries replaced");
 
         // 清理下载/解压临时文件（discard 残留交给下次 clean_leftovers）
@@ -303,14 +295,14 @@ impl SdkManager {
         }
 
         if rollback {
-            self.sink.success(format!("sdkm rolled back to v{}", target_version));
+            self.sink.success_msg(i18n::rolled_back(&target_version));
             Ok(SelfUpdateOutcome::RolledBack {
                 version: target_version,
             })
         } else {
-            self.sink.success(format!("sdkm updated to v{}", target_version));
+            self.sink.success_msg(i18n::updated(&target_version));
             if binaries.gui.is_some() {
-                self.sink.info("restart sdkm-gui to use the new version".to_string());
+                self.sink.info_msg(i18n::restart_gui_hint());
             }
             Ok(SelfUpdateOutcome::Updated {
                 version: target_version,
@@ -349,8 +341,9 @@ struct Staged {
 ///
 /// 任何一步失败都会把已挪走的原文件恢复回来，避免 CLI/GUI 版本不一致。
 fn swap_binaries(pairs: &[(PathBuf, PathBuf)], target_version: &str) -> Result<()> {
+    let locale = i18n::context_locale();
     let work = work_dir()?;
-    fs::create_dir_all(&work).context("Failed to create self_update work directory")?;
+    lctx(fs::create_dir_all(&work), i18n::work_dir_create_failed(), locale)?;
     let mut staged: Vec<Staged> = Vec::with_capacity(pairs.len());
 
     // 阶段 1：旧二进制 rename 到临时区（不 delete，避开 Windows 运行中锁定）
@@ -361,12 +354,10 @@ fn swap_binaries(pairs: &[(PathBuf, PathBuf)], target_version: &str) -> Result<(
         let discard = work.join(format!("{}.{}.discard", name, std::process::id()));
         if let Err(e) = fs::rename(current, &discard) {
             restore_staged(&staged);
-            bail!(
-                "Failed to set aside `{}`: {} (keep sdkm home on the same drive as the binaries; \
-                 close other sdkm/sdkm-gui instances and retry)",
-                current.display(),
-                e
-            );
+            return Err(err(
+                i18n::set_aside_failed(&current.display().to_string(), &e.to_string()),
+                locale,
+            ));
         }
         staged.push(Staged {
             current: current.clone(),
@@ -379,11 +370,10 @@ fn swap_binaries(pairs: &[(PathBuf, PathBuf)], target_version: &str) -> Result<(
     for s in &staged {
         if let Err(e) = fs::rename(&s.new_path, &s.current) {
             restore_staged(&staged);
-            bail!(
-                "Failed to place new binary `{}`: {}; original binaries restored",
-                s.current.display(),
-                e
-            );
+            return Err(err(
+                i18n::place_new_failed(&s.current.display().to_string(), &e.to_string()),
+                locale,
+            ));
         }
     }
 
@@ -393,20 +383,17 @@ fn swap_binaries(pairs: &[(PathBuf, PathBuf)], target_version: &str) -> Result<(
             Ok(out) if reports_version(&out, target_version) => {}
             Ok(out) => {
                 restore_staged(&staged);
-                bail!(
-                    "new binary `{}` reported `{}` (expected v{}); original binaries restored",
-                    s.current.display(),
-                    out.trim(),
-                    target_version
-                );
+                return Err(err(
+                    i18n::version_mismatch(&s.current.display().to_string(), out.trim(), target_version),
+                    locale,
+                ));
             }
             Err(e) => {
                 restore_staged(&staged);
-                bail!(
-                    "new binary `{}` failed to start ({}); original binaries restored",
-                    s.current.display(),
-                    e
-                );
+                return Err(err(
+                    i18n::new_binary_start_failed(&s.current.display().to_string(), &e.to_string()),
+                    locale,
+                ));
             }
         }
     }
@@ -437,15 +424,12 @@ fn restore_staged(staged: &[Staged]) {
 
 /// 当前进程同目录下参与版本对齐的二进制（CLI 必须存在；GUI 可选）
 fn installed_binaries() -> Result<InstalledBinaries> {
-    let exe = env::current_exe().context("cannot locate sdkm executable")?;
-    let dir = exe.parent().context("sdkm executable has no parent directory")?;
+    let locale = i18n::context_locale();
+    let exe = lctx(env::current_exe(), i18n::cannot_locate_exe(), locale)?;
+    let dir = lctx(exe.parent(), i18n::exe_no_parent(), locale)?;
     let cli = dir.join(cli_bin_name());
     if !cli.is_file() {
-        bail!(
-            "CLI binary `{}` not found in the same directory as the running executable; \
-             keep sdkm and sdkm-gui together so their versions stay aligned",
-            cli.display()
-        );
+        return Err(err(i18n::cli_not_sibling(&cli.display().to_string()), locale));
     }
     let gui = dir.join(gui_bin_name());
     Ok(InstalledBinaries {
@@ -496,10 +480,7 @@ fn cli_asset_name() -> Result<&'static str> {
     } else if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") && cfg!(target_env = "gnu") {
         "sdkm-linux-aarch64-gnu.tar.gz"
     } else {
-        bail!(
-            "no prebuilt sdkm asset for this platform; download manually from \
-             https://github.com/borenchan/sdkmate/releases"
-        );
+        return Err(err(i18n::no_asset_for_platform(), i18n::context_locale()));
     };
     Ok(name)
 }
@@ -517,10 +498,7 @@ fn desktop_asset_name() -> Result<&'static str> {
     } else if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") && cfg!(target_env = "gnu") {
         "sdkm-desktop-linux-aarch64-gnu.tar.gz"
     } else {
-        bail!(
-            "no prebuilt sdkm desktop bundle for this platform; download manually from \
-             https://github.com/borenchan/sdkmate/releases"
-        );
+        return Err(err(i18n::no_desktop_for_platform(), i18n::context_locale()));
     };
     Ok(name)
 }
@@ -576,6 +554,7 @@ fn clean_leftovers(work: &Path, name: &str) {
 
 /// 权限预检：在 exe 父目录建临时文件试写，PermissionDenied → bail（碰网络前挡）
 fn check_writable(dir: &Path) -> Result<()> {
+    let locale = i18n::context_locale();
     let test = dir.join(".sdkm_write_test");
     match fs::File::create(&test) {
         Ok(_) => {
@@ -583,35 +562,35 @@ fn check_writable(dir: &Path) -> Result<()> {
             Ok(())
         }
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-            bail!(
-                "no write permission to `{}`; run as admin/sudo or update manually from \
-                 https://github.com/borenchan/sdkmate/releases",
-                dir.display()
-            );
+            Err(err(i18n::no_write_permission(&dir.display().to_string()), locale))
         }
         Err(e) => {
             let _ = fs::remove_file(&test);
-            bail!("cannot write to `{}`: {}", dir.display(), e)
+            Err(err(i18n::cannot_write(&dir.display().to_string(), &e.to_string()), locale))
         }
     }
 }
 
 /// spawn exe --version，返回 stdout（带超时，避免旧版 GUI 打开窗口后永久阻塞）
 fn spawn_version(exe: &Path) -> Result<String> {
+    let locale = i18n::context_locale();
     let mut child = Command::new(exe)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("Failed to spawn `{}` --version", exe.display()))?;
+        .map_err(|e| anyhow::anyhow!(e).context(i18n::spawn_version_failed(&exe.display().to_string()).at(locale)))?;
 
     let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
-                    bail!("`{} --version` exited with {}", exe.display(), status);
+                    return Err(err(
+                        i18n::version_exit_failed(&exe.display().to_string(), &status.to_string()),
+                        locale,
+                    ));
                 }
                 break;
             }
@@ -619,21 +598,26 @@ fn spawn_version(exe: &Path) -> Result<String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("`{} --version` timed out", exe.display());
+                return Err(err(i18n::version_timeout(&exe.display().to_string()), locale));
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("Failed to wait for `{}`: {}", exe.display(), e);
+                return Err(err(
+                    i18n::version_wait_failed(&exe.display().to_string(), &e.to_string()),
+                    locale,
+                ));
             }
         }
     }
 
     let mut out = String::new();
     if let Some(mut stdout) = child.stdout.take() {
-        stdout
-            .read_to_string(&mut out)
-            .with_context(|| format!("Failed to read `{} --version` output", exe.display()))?;
+        lctx(
+            stdout.read_to_string(&mut out),
+            i18n::version_read_failed(&exe.display().to_string()),
+            locale,
+        )?;
     }
     Ok(out)
 }

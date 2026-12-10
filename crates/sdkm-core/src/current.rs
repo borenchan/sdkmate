@@ -120,7 +120,7 @@ impl SdkManager {
             return None;
         }
         let version_strings: Vec<String> = usable.iter().map(|v| v.sdk_version.clone()).collect();
-        match_installed_version(sdk, &version_strings, input)
+        match_installed_version(sdk, &version_strings, input, crate::i18n::context_locale())
             .ok()
             .map(|m| m.full_version)
     }

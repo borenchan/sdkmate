@@ -6,11 +6,11 @@
 
 use crate::config::{DEFAULT_CN_GITHUB_MIRRORS, SdkmConfig};
 use crate::env::{EnvOperation, OsEnvOperation, report_env_actions};
+use crate::i18n;
 use crate::manager::SdkManager;
-use crate::report::EventSink;
+use crate::report::{EventSink, err};
 use crate::shell::inject;
 use anyhow::Result;
-use sdkm_util::consts::{DIR_DESC_CONFIG, DIR_DESC_STORE};
 use sdkm_util::path::{
     get_installed_sdks_dir, get_sdkm_config_path, get_sdkm_home, is_sdkm_dedicated_dir, suggest_sdkm_path,
 };
@@ -87,59 +87,62 @@ impl SdkManager {
 
         // ── 非首次 init 提示（不 return，继续补建缺失目录）──
         if config_existed && !force {
-            sink.warning("sdkm is already initialized; ensuring directories exist.".to_string());
+            sink.warning_msg(i18n::already_initialized());
         }
 
         // ── 开始初始化 ──
         info!(home = %root_dir.display(), "init: creating store directory");
-        sink.step("1/5".to_string(), "Creating store directory".to_string());
+        sink.step_msg("1/5".to_string(), i18n::step_store());
         let sdks_dir = get_installed_sdks_dir()?;
         if !sdks_dir.exists() {
             try_bug!(fs::create_dir(&sdks_dir));
         }
-        sink.detail(format!("{} — {}", sdks_dir.display(), DIR_DESC_STORE));
+        sink.detail(format!("{} — {}", sdks_dir.display(), i18n::dir_desc_store().at(sink.locale())));
 
         info!(exe_dir = %root_dir.display(), "init: adding sdkm to PATH");
-        sink.step("2/5".to_string(), "Adding sdkm to system PATH".to_string());
-        sink.detail(format!("{} — sdkm CLI accessible from any terminal", root_dir.display()));
+        sink.step_msg("2/5".to_string(), i18n::step_path());
+        sink.detail_msg(i18n::path_detail(&root_dir.display().to_string()));
         let os = OsEnvOperation {};
         let actions = os
             .add_sdk_path(root_dir.to_string_lossy().as_ref())
             // 写系统 PATH 需管理员权限（HKLM），属用户环境问题，非 bug
-            .map_err(|e| anyhow::anyhow!("Failed to add sdkm to system PATH: {}", e))?;
+            .map_err(|e| err(i18n::add_path_failed(&e.to_string()), sink.locale()))?;
         report_env_actions(sink.as_ref(), &actions);
 
         // Unix：profile 只 source 托管 env 文件（PATH/export 本体写在 env 文件里）；
         // 注入失败不阻断 init——用户重启终端后仍可手动 source，或重跑 init 自愈
         if let Err(e) = inject::inject_env_source(sink.as_ref()) {
             warn!(error = %e, "init: failed to inject env file source line");
-            sink.warning(format!("Failed to inject env file source line: {e}"));
+            sink.warning_msg(i18n::env_source_inject_failed(&e.to_string()));
         }
 
         info!(path = %check.config_file.display(), "init: preparing config file");
-        sink.step("3/5".to_string(), "Preparing config file".to_string());
+        sink.step_msg("3/5".to_string(), i18n::step_config());
         // 首次 init 或 force 重置：写默认 config；非 force 且已存在：保留用户配置不覆盖
         if !config_existed || force {
             try_bug!(Self::init_sdkm_config(sink.as_ref()));
         }
-        sink.detail(format!("{} — {}", check.config_file.display(), DIR_DESC_CONFIG));
+        sink.detail(format!(
+            "{} — {}",
+            check.config_file.display(),
+            i18n::dir_desc_config().at(sink.locale())
+        ));
 
         info!("init: creating symlink directory");
-        sink.step("4/5".to_string(), "Creating symlink directory".to_string());
+        sink.step_msg("4/5".to_string(), i18n::step_symlink());
         let config = try_bug!(SdkmConfig::read_from_disk());
         let symlink_dir = try_bug!(config.resolved_symlink_dir());
         if let Err(e) = fs::create_dir_all(&symlink_dir) {
             // 权限/路径不可写时明确引导，不报裸 Permission denied；属用户环境问题，非 bug
-            anyhow::bail!(
-                "Failed to create symlink directory '{}': {}\n  Tip: run `sdkm config set symlink_dir <writable_dir>` to use a custom location, then `sdkm init` again.",
-                symlink_dir,
-                e
-            );
+            return Err(err(
+                i18n::symlink_dir_create_failed(&symlink_dir, &e.to_string()),
+                sink.locale(),
+            ));
         }
-        sink.detail(format!("{} — active SDK bin links for PATH resolution", symlink_dir));
+        sink.detail_msg(i18n::symlink_detail(&symlink_dir));
 
         info!("init: injecting shell hook");
-        sink.step("5/5".to_string(), "Injecting shell hook".to_string());
+        sink.step_msg("5/5".to_string(), i18n::step_hook());
         // shell 注入细节在 shell/inject.rs（检测/定位/去重/升级），init 只编排
         inject::inject_shell_hook(sink.as_ref())?;
 
@@ -171,14 +174,8 @@ impl SdkManager {
         // 单个镜像会挂/限速，下载器运行时探测选最快、失败自动切换；可随时 config set 清空关闭）
         if is_china_mainland_timezone() {
             config.network.github_download_mirror = Some(DEFAULT_CN_GITHUB_MIRRORS.to_string());
-            sink.success(
-                "China mainland timezone detected — GitHub mirrors enabled by default (gh-proxy.org + edgeone + cdn + gh-proxy.com + ghfast.top)"
-                    .to_string(),
-            );
-            sink.detail(
-                "Mirrors are probed at download time; disable with: sdkm config set network.github_download_mirror \"\""
-                    .to_string(),
-            );
+            sink.success_msg(i18n::china_mirrors_enabled());
+            sink.detail_msg(i18n::china_mirrors_hint());
         }
         config.write_to_disk()?;
         Ok(())

@@ -4,8 +4,9 @@
 // 本模块只负责"版本发现"(把 HTTP 响应解析为 VersionEntry 列表)+ 解析编排。
 
 use crate::config::NetworkConfig;
-use crate::report::EventSink;
-use anyhow::{Context, Result, bail};
+use crate::i18n::{self, Locale};
+use crate::report::{EventSink, err, lctx};
+use anyhow::Result;
 use regex_lite::Regex;
 use reqwest::Client;
 use sdkm_util::builtin::{DedicatedSdk, find_seed};
@@ -50,9 +51,9 @@ pub struct VersionEntry {
 /// install 侧薄封装:基于核心匹配结果,回查 VersionEntry 填充附属字段
 ///
 /// 复用 `fuzzy_match_version_core` 的匹配算法;失败时传播核心的"did you mean"错误。
-pub fn fuzzy_match_version(entries: &[VersionEntry], version_input: &str) -> Result<ResolvedVersion> {
+pub fn fuzzy_match_version(entries: &[VersionEntry], version_input: &str, locale: Locale) -> Result<ResolvedVersion> {
     let versions: Vec<String> = entries.iter().map(|e| e.full_version.clone()).collect();
-    let matched = fuzzy_match_version_core(&versions, version_input)?;
+    let matched = fuzzy_match_version_core(&versions, version_input, locale)?;
 
     // 用匹配到的完整版本号回查 entry,填充附属字段
     let entry = entries.iter().find(|e| e.full_version == matched.full_version);
@@ -85,7 +86,7 @@ struct MultiRequestDiscovery;
 
 impl VersionDiscovery for MultiRequestDiscovery {
     fn parse_version_data(&self, _body: &str) -> Result<Vec<VersionEntry>> {
-        bail!("this SDK uses a dedicated multi-request discovery path; the generic parser is unreachable")
+        Err(err(i18n::generic_parser_unreachable(), i18n::context_locale()))
     }
 }
 
@@ -144,7 +145,7 @@ pub async fn resolve_sdk_version(
         sink,
     )
     .await?;
-    fuzzy_match_version(&entries, version_input)
+    fuzzy_match_version(&entries, version_input, sink.locale())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -160,7 +161,8 @@ async fn fetch_version_entries(
     sink: &dyn EventSink,
 ) -> Result<Vec<VersionEntry>> {
     let body = fetch_version_data(client, source, cache_key, sdk_label, headers, cache_ttl_secs, network, sink).await?;
-    discovery.parse_version_data(&body)
+    // 解析器的错误文案走线程本地语言上下文，按 sink 声明包裹同步解析段
+    i18n::with_locale(sink.locale(), || discovery.parse_version_data(&body))
 }
 
 // ─── Java 多供应商版本发现 ──────────────────────────────────────
@@ -233,7 +235,7 @@ fn vendor_arch_name() -> Result<&'static str> {
     match env::consts::ARCH {
         "x86_64" => Ok("x64"),
         "aarch64" => Ok("aarch64"),
-        other => bail!("[Java version resolve] unsupported arch '{}' for vendor APIs", other),
+        other => Err(err(i18n::java_unsupported_arch(other), i18n::context_locale())),
     }
 }
 
@@ -322,13 +324,16 @@ async fn fetch_temurin(
         sink,
     )
     .await?;
-    parse_temurin_releases(&body)
+    i18n::with_locale(sink.locale(), || parse_temurin_releases(&body))
 }
 
 /// 解析 Temurin feature_releases：semver 去掉 `+build`，只保留当前平台有包的版本
 fn parse_temurin_releases(body: &str) -> Result<Vec<JavaRelease>> {
-    let releases: Vec<TemurinRelease> =
-        serde_json::from_str(body).context("[Java version lookup] failed to parse Temurin feature releases data")?;
+    let releases: Vec<TemurinRelease> = lctx(
+        serde_json::from_str(body),
+        i18n::parse_failed("Java version lookup", "Temurin feature releases data"),
+        i18n::context_locale(),
+    )?;
     let os = detect_os_with(OsStyle::Adoptium);
     let arch = detect_arch_with(ArchStyle::Adoptium);
 
@@ -397,8 +402,11 @@ async fn fetch_adoptium_majors(
         sink,
     )
     .await?;
-    let info: AdoptiumInfo =
-        serde_json::from_str(&body).context("[Java version lookup] failed to parse Adoptium releases data")?;
+    let info: AdoptiumInfo = lctx(
+        serde_json::from_str(&body),
+        i18n::parse_failed("Java version lookup", "Adoptium releases data"),
+        sink.locale(),
+    )?;
     // LTS 系列 + 最新 feature major；去重升序
     let mut majors = info.available_lts_releases;
     if !majors.contains(&info.most_recent_feature_release) {
@@ -420,10 +428,7 @@ pub async fn fetch_java_list_majors(
     match fetch_adoptium_majors(client, network, ttl, sink, info_url, info_fallback_url).await {
         Ok(majors) => majors,
         Err(e) => {
-            sink.warning(format!(
-                "[java] failed to fetch available releases, using default LTS majors: {}",
-                truncate(&e.to_string(), 160)
-            ));
+            sink.warning_msg(i18n::java_majors_fallback(&truncate(&e.to_string(), 160)));
             JAVA_DEFAULT_LTS_MAJORS.to_vec()
         }
     }
@@ -439,7 +444,7 @@ async fn fetch_zulu(
     major: Option<u32>,
 ) -> Result<Vec<JavaRelease>> {
     let os = vendor_os_name();
-    let arch = vendor_arch_name()?;
+    let arch = i18n::with_locale(sink.locale(), vendor_arch_name)?;
     let ext = vendor_ext();
 
     let mut all: Vec<ZuluPackage> = Vec::new();
@@ -464,8 +469,11 @@ async fn fetch_zulu(
             sink,
         )
         .await?;
-        let packages: Vec<ZuluPackage> =
-            serde_json::from_str(&body).context("[Java version lookup] failed to parse Zulu packages data")?;
+        let packages: Vec<ZuluPackage> = lctx(
+            serde_json::from_str(&body),
+            i18n::parse_failed("Java version lookup", "Zulu packages data"),
+            sink.locale(),
+        )?;
         all.extend(packages);
     }
 
@@ -526,12 +534,10 @@ async fn fetch_corretto(
 ) -> Result<Vec<JavaRelease>> {
     // Windows aarch64 无官方包，提前给出可行动的错误
     if cfg!(target_os = "windows") && cfg!(target_arch = "aarch64") {
-        bail!(
-            "[Java version resolve] Corretto does not publish Windows aarch64 builds; try another vendor (tem/zulu/librca)"
-        );
+        return Err(err(i18n::corretto_no_win_arm(), sink.locale()));
     }
     let os = vendor_os_name();
-    let arch = vendor_arch_name()?;
+    let arch = i18n::with_locale(sink.locale(), vendor_arch_name)?;
     let ext = if cfg!(target_os = "windows") { "zip" } else { "tar.gz" };
 
     let mut out: Vec<JavaRelease> = Vec::new();
@@ -552,7 +558,7 @@ async fn fetch_corretto(
             sink,
         )
         .await?;
-        let releases = parse_corretto_tags(&body, os, arch, ext)?;
+        let releases = i18n::with_locale(sink.locale(), || parse_corretto_tags(&body, os, arch, ext))?;
         let full_page = releases.len() >= 100;
         out.extend(releases);
         if !full_page {
@@ -565,8 +571,11 @@ async fn fetch_corretto(
 
 /// 解析 Corretto tag 列表：只收纯数字点分 tag，按平台拼 corretto.aws 直链
 fn parse_corretto_tags(body: &str, os: &str, arch: &str, ext: &str) -> Result<Vec<JavaRelease>> {
-    let releases: Vec<GitHubRelease> =
-        serde_json::from_str(body).context("[Java version lookup] failed to parse Corretto releases data")?;
+    let releases: Vec<GitHubRelease> = lctx(
+        serde_json::from_str(body),
+        i18n::parse_failed("Java version lookup", "Corretto releases data"),
+        i18n::context_locale(),
+    )?;
     let mut out: Vec<JavaRelease> = Vec::new();
     for r in releases {
         if r.prerelease || r.draft {
@@ -612,13 +621,16 @@ async fn fetch_liberica(
         sink,
     )
     .await?;
-    parse_liberica_releases(&body)
+    i18n::with_locale(sink.locale(), || parse_liberica_releases(&body))
 }
 
 /// 解析 Liberica：`21.0.13+11` → `21.0.13`，同版本多 build 保留最高
 fn parse_liberica_releases(body: &str) -> Result<Vec<JavaRelease>> {
-    let releases: Vec<LibericaRelease> =
-        serde_json::from_str(body).context("[Java version lookup] failed to parse Liberica releases data")?;
+    let releases: Vec<LibericaRelease> = lctx(
+        serde_json::from_str(body),
+        i18n::parse_failed("Java version lookup", "Liberica releases data"),
+        i18n::context_locale(),
+    )?;
     let mut best: HashMap<String, (Vec<u32>, String)> = HashMap::new();
     for r in releases {
         let numeric = r.version.split('+').next().unwrap_or(&r.version).to_string();
@@ -667,23 +679,23 @@ pub async fn resolve_java_version(
     sink: &dyn EventSink,
     version_input: &str,
 ) -> Result<ResolvedVersion> {
-    let (numeric, vendor) = parse_java_version_input(version_input)?;
+    let locale = sink.locale();
+    let (numeric, vendor) = parse_java_version_input(version_input, locale)?;
     let Some(major) = numeric.split('.').next().and_then(|s| s.parse::<u32>().ok()) else {
-        bail!(
-            "'{}' is not a valid Java version, use a major like 21, exact like 21.0.13, or vendor form like 21-zulu / zulu@21",
-            version_input
-        );
+        return Err(err(i18n::java_invalid_version(version_input), locale));
     };
 
     let releases = fetch_java_vendor_versions(client, network, ttl, sink, vendor, major).await?;
     if releases.is_empty() {
-        bail!(
-            "[Java version resolve] no {} {} builds for {} {} — the vendor doesn't ship this version for this platform; try another version or vendor",
-            vendor.display_name(),
-            major,
-            vendor_os_name(),
-            vendor_arch_name()?
-        );
+        return Err(err(
+            i18n::java_no_builds(
+                vendor.display_name(),
+                major,
+                vendor_os_name(),
+                i18n::with_locale(locale, vendor_arch_name)?,
+            ),
+            locale,
+        ));
     }
 
     // 裸 major = 该系列最新（不触发确认，保持既有 UX）；部分/精确版本走模糊匹配
@@ -701,11 +713,12 @@ pub async fn resolve_java_version(
         (r.numeric.clone(), url, false)
     } else {
         let nums: Vec<String> = releases.iter().map(|r| r.numeric.clone()).collect();
-        let m = fuzzy_match_version_core(&nums, &numeric)?;
-        let r = releases.iter().find(|r| r.numeric == m.full_version).context(format!(
-            "[Java version resolve] matched version '{}' not found in vendor list (internal error)",
-            m.full_version
-        ))?;
+        let m = fuzzy_match_version_core(&nums, &numeric, locale)?;
+        let r = lctx(
+            releases.iter().find(|r| r.numeric == m.full_version),
+            i18n::java_matched_not_in_vendor(&m.full_version),
+            locale,
+        )?;
         (r.numeric.clone(), r.download_url.clone(), m.fuzzy_matched)
     };
 
@@ -730,15 +743,19 @@ pub async fn list_java_versions(
 ) -> Result<Vec<VersionEntry>> {
     let mut handles = Vec::new();
     let majors_vec: Vec<u32> = majors.to_vec();
+    let locale = sink.locale();
     // Zulu 无需按 major 查询（全量拉一次再筛），单独一个任务
     {
         let client = client.clone();
         let network = network.clone();
         let sink = sink.clone();
         handles.push(tokio::spawn(async move {
-            fetch_zulu(&client, &network, ttl, sink.as_ref(), None)
-                .await
-                .map(|rs| rs.into_iter().map(|r| (r, JavaVendor::Zulu)).collect::<Vec<_>>())
+            async {
+                fetch_zulu(&client, &network, ttl, sink.as_ref(), None)
+                    .await
+                    .map(|rs| rs.into_iter().map(|r| (r, JavaVendor::Zulu)).collect::<Vec<_>>())
+            }
+            .await
         }));
     }
     for m in majors_vec {
@@ -747,9 +764,12 @@ pub async fn list_java_versions(
             let network = network.clone();
             let sink = sink.clone();
             handles.push(tokio::spawn(async move {
-                fetch_java_vendor_versions(&client, &network, ttl, sink.as_ref(), v, m)
-                    .await
-                    .map(|rs| rs.into_iter().map(|r| (r, v)).collect::<Vec<_>>())
+                async {
+                    fetch_java_vendor_versions(&client, &network, ttl, sink.as_ref(), v, m)
+                        .await
+                        .map(|rs| rs.into_iter().map(|r| (r, v)).collect::<Vec<_>>())
+                }
+                .await
             }));
         }
     }
@@ -760,14 +780,14 @@ pub async fn list_java_versions(
         match h.await {
             Ok(Ok(rs)) => releases.extend(rs),
             Ok(Err(e)) => errors.push(e.to_string()),
-            Err(e) => errors.push(format!("task join failed: {e}")),
+            Err(e) => errors.push(i18n::java_task_join_failed(&e.to_string()).at(locale)),
         }
     }
     if releases.is_empty() {
-        bail!("[Java version lookup] all vendor sources failed: {}", errors.join("; "));
+        return Err(err(i18n::java_all_vendors_failed(&errors.join("; ")), locale));
     }
     for e in &errors {
-        sink.warning(format!("[java] one vendor source failed, skipping: {}", truncate(e, 160)));
+        sink.warning_msg(i18n::java_one_vendor_failed(&truncate(e, 160)));
     }
 
     // Zulu 全量结果按 majors 过滤
@@ -894,9 +914,10 @@ pub async fn fetch_tomcat_entries(
 
     let features = parse_tomcat_root_listing(&root_body);
     let mut entries: Vec<VersionEntry> = Vec::new();
+    let locale = sink.locale();
     if features.is_empty() {
         // 容错：version_url 直接指向单分支索引（如 .../tomcat-11/），root body 就是版本列表
-        entries = parse_tomcat_branch_listing(&root_body)?;
+        entries = i18n::with_locale(locale, || parse_tomcat_branch_listing(&root_body))?;
     } else {
         for f in features {
             let body = fetch_version_data(
@@ -913,7 +934,7 @@ pub async fn fetch_tomcat_entries(
                 sink,
             )
             .await?;
-            entries.extend(parse_tomcat_branch_listing(&body)?);
+            entries.extend(i18n::with_locale(locale, || parse_tomcat_branch_listing(&body))?);
         }
     }
 
@@ -941,11 +962,12 @@ pub async fn resolve_tomcat_version(
 ) -> Result<ResolvedVersion> {
     let entries = fetch_tomcat_entries_checked(client, network, ttl, sink, version_root, version_fallback).await?;
     let versions: Vec<String> = entries.iter().map(|e| e.full_version.clone()).collect();
-    let matched = fuzzy_match_version_core(&versions, version_input)?;
-    let entry = entries
-        .iter()
-        .find(|e| e.full_version == matched.full_version)
-        .context("[Tomcat version lookup] matched version not found in entries (internal error)")?;
+    let matched = fuzzy_match_version_core(&versions, version_input, sink.locale())?;
+    let entry = lctx(
+        entries.iter().find(|e| e.full_version == matched.full_version),
+        i18n::tomcat_matched_not_in_entries(),
+        sink.locale(),
+    )?;
     Ok(ResolvedVersion {
         full_version: matched.full_version,
         feature_version: entry.feature_version.clone(),
@@ -965,9 +987,7 @@ async fn fetch_tomcat_entries_checked(
 ) -> Result<Vec<VersionEntry>> {
     let entries = fetch_tomcat_entries(client, network, ttl, sink, version_root, version_fallback).await?;
     if entries.is_empty() {
-        bail!(
-            "[Tomcat version lookup] no tomcat versions found at {version_root} — the mirror must expose an Apache-style HTML directory listing"
-        );
+        return Err(err(i18n::tomcat_no_versions(version_root), sink.locale()));
     }
     Ok(entries)
 }
@@ -978,8 +998,11 @@ struct NodeDiscovery;
 
 impl VersionDiscovery for NodeDiscovery {
     fn parse_version_data(&self, body: &str) -> Result<Vec<VersionEntry>> {
-        let versions: Vec<NodeVersion> =
-            serde_json::from_str(body).context("[Node version lookup] failed to parse nodejs.org version data")?;
+        let versions: Vec<NodeVersion> = lctx(
+            serde_json::from_str(body),
+            i18n::parse_failed("Node version lookup", "nodejs.org version data"),
+            i18n::context_locale(),
+        )?;
 
         // 转换为 VersionEntry,保留 LTS 标记用于优先选择
         let entries: Vec<VersionEntry> = versions
@@ -1035,7 +1058,7 @@ impl VersionDiscovery for PythonDiscovery {
 fn parse_uv_metadata(body: &str) -> Result<Vec<VersionEntry>> {
     // 先弹性解析为 HashMap<String, Value>,不依赖严格结构体
     let metadata: HashMap<String, serde_json::Value> =
-        serde_json::from_str(body).context("[Python version sniff] response is not valid JSON")?;
+        lctx(serde_json::from_str(body), i18n::python_not_json(), i18n::context_locale())?;
 
     let platform_triple = detect_platform_triple()?;
     let target = map_uv_target(&platform_triple)?;
@@ -1160,10 +1183,7 @@ fn map_uv_target(platform_triple: &str) -> Result<UvTarget> {
             arch: "aarch64",
             libc: "musl",
         }),
-        _ => bail!(
-            "[Python version sniff] unsupported platform '{}' for uv metadata",
-            platform_triple
-        ),
+        _ => Err(err(i18n::uv_unsupported_platform(platform_triple), i18n::context_locale())),
     }
 }
 
@@ -1172,8 +1192,11 @@ fn map_uv_target(platform_triple: &str) -> Result<UvTarget> {
 /// 复用标准 B 引擎的 JSON 结构;资产筛选保留 Python 专属语义
 /// (仅匹配 `{platform}-install_only.tar.gz` 资产,版本号从资产名提取)
 fn parse_github_releases(body: &str) -> Result<Vec<VersionEntry>> {
-    let releases: Vec<GitHubRelease> =
-        serde_json::from_str(body).context("[Python version sniff] failed to parse GitHub releases data")?;
+    let releases: Vec<GitHubRelease> = lctx(
+        serde_json::from_str(body),
+        i18n::parse_failed("Python version sniff", "GitHub releases data"),
+        i18n::context_locale(),
+    )?;
 
     let platform = detect_platform_triple()?;
     let suffix = format!("{}-install_only.tar.gz", platform);
@@ -1221,10 +1244,12 @@ struct MavenDiscovery;
 impl VersionDiscovery for MavenDiscovery {
     fn parse_version_data(&self, body: &str) -> Result<Vec<VersionEntry>> {
         // maven-metadata.xml：只取 <versions> 块内的 <version>，块外顶层 <version> 是最新版副本
-        let block = body
-            .split_once("<versions>")
-            .and_then(|(_, rest)| rest.split_once("</versions>").map(|(inner, _)| inner))
-            .context("[Maven version lookup] failed to parse maven-metadata.xml")?;
+        let block = lctx(
+            body.split_once("<versions>")
+                .and_then(|(_, rest)| rest.split_once("</versions>").map(|(inner, _)| inner)),
+            i18n::parse_failed("Maven version lookup", "maven-metadata.xml"),
+            i18n::context_locale(),
+        )?;
         let mut entries: Vec<VersionEntry> = block
             .split("<version>")
             .filter_map(|chunk| chunk.split("</version>").next())
@@ -1242,7 +1267,7 @@ impl VersionDiscovery for MavenDiscovery {
             })
             .collect();
         if entries.is_empty() {
-            bail!("[Maven version lookup] no stable versions found in maven-metadata.xml");
+            return Err(err(i18n::maven_no_stable(), i18n::context_locale()));
         }
         // metadata 按发布时间升序，统一成最新在前（列表/选择器默认取前 N 条）
         entries.sort_by(|a, b| compare_versions_desc(&a.full_version, &b.full_version));
@@ -1279,7 +1304,7 @@ impl VersionDiscovery for GradleDiscovery {
             .collect();
 
         if entries.is_empty() {
-            bail!("[Gradle version lookup] no stable Gradle versions found in version data");
+            return Err(err(i18n::gradle_no_stable(), i18n::context_locale()));
         }
         entries.sort_by(|a, b| compare_versions_desc(&a.full_version, &b.full_version));
         Ok(entries)
@@ -1311,8 +1336,11 @@ struct GoDiscovery;
 
 impl VersionDiscovery for GoDiscovery {
     fn parse_version_data(&self, body: &str) -> Result<Vec<VersionEntry>> {
-        let versions: Vec<GoVersion> =
-            serde_json::from_str(body).context("[Go version lookup] failed to parse go.dev version data")?;
+        let versions: Vec<GoVersion> = lctx(
+            serde_json::from_str(body),
+            i18n::parse_failed("Go version lookup", "go.dev version data"),
+            i18n::context_locale(),
+        )?;
 
         // 平台过滤与下载 URL 的 {os}/{arch} 渲染同源:只保留 files 含当前平台
         // archive 安装包的版本(go1 条目仅含 bootstrap 源码,天然被滤掉,列表=可下载)
@@ -1390,15 +1418,14 @@ fn parse_flutter_releases(body: &str, os: &str, host_arch: &str) -> Result<Vec<V
         ("windows" | "linux", "x86_64") => "x64",
         ("macos", "x86_64") => "x64",
         ("macos", "aarch64") => "arm64",
-        _ => bail!(
-            "[Flutter version lookup] Flutter does not publish official archives for os='{}' arch='{}'",
-            os,
-            host_arch
-        ),
+        _ => return Err(err(i18n::flutter_unsupported_platform(os, host_arch), i18n::context_locale())),
     };
 
-    let data: FlutterReleaseData =
-        serde_json::from_str(body).context("[Flutter version lookup] failed to parse release metadata")?;
+    let data: FlutterReleaseData = lctx(
+        serde_json::from_str(body),
+        i18n::parse_failed("Flutter version lookup", "release metadata"),
+        i18n::context_locale(),
+    )?;
     let base_url = data.base_url.trim_end_matches('/');
     let mut entries: Vec<VersionEntry> = data
         .releases
@@ -1417,11 +1444,7 @@ fn parse_flutter_releases(body: &str, os: &str, host_arch: &str) -> Result<Vec<V
         .collect();
 
     if entries.is_empty() {
-        bail!(
-            "[Flutter version lookup] no stable Flutter archive found for os='{}' arch='{}'",
-            os,
-            host_arch
-        );
+        return Err(err(i18n::flutter_no_stable(os, host_arch), i18n::context_locale()));
     }
     entries.sort_by(|a, b| compare_versions_desc(&a.full_version, &b.full_version));
     Ok(entries)
@@ -1450,15 +1473,17 @@ impl VersionDiscovery for ConfigBasedDiscovery {
         if let Ok(entries) = parse_releases(body, &self.asset_prefix) {
             return Ok(entries);
         }
-        bail!(
-            "[Custom SDK version validate] failed to auto-parse version data from configured version_url.              Supported formats: flat string array, objects with 'version' field, or GitHub Releases array"
-        );
+        Err(err(i18n::custom_sdk_parse_failed(), i18n::context_locale()))
     }
 }
 
 /// 解析扁平版本字符串数组
 fn parse_flat_version_array(body: &str) -> Result<Vec<VersionEntry>> {
-    let versions: Vec<String> = serde_json::from_str(body).context("not a flat string array")?;
+    let versions: Vec<String> = lctx(
+        serde_json::from_str(body),
+        i18n::not_flat_string_array(),
+        i18n::context_locale(),
+    )?;
     let mut entries: Vec<VersionEntry> = versions
         .iter()
         .filter_map(|v| {
@@ -1483,7 +1508,7 @@ fn parse_flat_version_array(body: &str) -> Result<Vec<VersionEntry>> {
 /// 解析对象数组含 version 字段
 fn parse_version_object_array(body: &str) -> Result<Vec<VersionEntry>> {
     let items: Vec<GenericVersionObject> =
-        serde_json::from_str(body).context("not an object array with version field")?;
+        lctx(serde_json::from_str(body), i18n::not_object_array(), i18n::context_locale())?;
     let mut entries: Vec<VersionEntry> = items
         .iter()
         .filter_map(|item| {
@@ -1536,7 +1561,10 @@ mod tests {
                 "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.1-stable.zip"
             )
         );
-        assert_eq!(fuzzy_match_version(&windows, "3.50").unwrap().full_version, "3.50.1");
+        assert_eq!(
+            fuzzy_match_version(&windows, "3.50", Locale::En).unwrap().full_version,
+            "3.50.1"
+        );
 
         let mac_arm = parse_flutter_releases(FLUTTER_BODY, "macos", "aarch64").unwrap();
         assert_eq!(mac_arm.len(), 1);
@@ -1625,8 +1653,8 @@ mod tests {
             </versions></versioning></metadata>"#;
         let entries = MavenDiscovery.parse_version_data(xml).unwrap();
         // 不能落到 3.10.0-rc-1（排序时数值分量相同，rc 可能排在 GA 前面）
-        assert_eq!(fuzzy_match_version(&entries, "3").unwrap().full_version, "3.10.2");
-        let err = match fuzzy_match_version(&entries, "4") {
+        assert_eq!(fuzzy_match_version(&entries, "3", Locale::En).unwrap().full_version, "3.10.2");
+        let err = match fuzzy_match_version(&entries, "4", Locale::En) {
             Ok(v) => panic!("expected no match, got {}", v.full_version),
             Err(e) => e.to_string(),
         };
@@ -1652,7 +1680,10 @@ mod tests {
         assert_eq!(versions, vec!["9.9.3", "8.14.8"]);
         assert_eq!(entries[0].feature_version.as_deref(), Some("9"));
         assert_eq!(entries[1].feature_version.as_deref(), Some("8"));
-        assert_eq!(fuzzy_match_version(&entries, "8.14").unwrap().full_version, "8.14.8");
+        assert_eq!(
+            fuzzy_match_version(&entries, "8.14", Locale::En).unwrap().full_version,
+            "8.14.8"
+        );
     }
 
     #[test]

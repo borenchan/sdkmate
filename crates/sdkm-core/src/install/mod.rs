@@ -3,7 +3,9 @@ pub mod download_url;
 pub mod downloader;
 pub mod extractor;
 
-use anyhow::{Context, Result, bail};
+use crate::i18n;
+use crate::report::{err, lctx};
+use anyhow::Result;
 use sdkm_util::builtin::DedicatedSdk;
 use sdkm_util::consts::SDKM_TMP_DIR;
 use sdkm_util::path::{get_installed_sdks_dir, get_sdkm_home};
@@ -84,13 +86,14 @@ impl SdkManager {
         let sdk_name = sdk.to_string();
 
         // 文案区分：ls 浏览模式无版本输入（空串）→ 拉取远程列表；install 场景为版本解析
+        let locale = self.sink.locale();
         let resolve_title = if version_input.is_empty() {
-            format!("Fetching remote versions for {}...", sdk_name)
+            i18n::fetching_remote(&sdk_name).at(locale)
         } else {
-            format!("Resolving version '{}' for {}...", version_input, sdk_name)
+            i18n::resolving_version(version_input, &sdk_name).at(locale)
         };
         let resolve_pb = self.sink.progress(ProgressKind::Resolve, resolve_title);
-        let client = build_reqwest_client(&self.config.network)?;
+        let client = build_reqwest_client(&self.config.network, locale)?;
         let cache_ttl = self.config.network.cache_ttl_secs as u64;
 
         let resolved = if sdk.dedicated() == Some(DedicatedSdk::Java) {
@@ -100,9 +103,7 @@ impl SdkManager {
             // Tomcat：Apache 归档两级 HTML 目录（root → 分支）多请求发现，下载走 config 模板
             let root = sdk_conf.version_url.clone().unwrap_or_default();
             if root.is_empty() {
-                bail!(
-                    "tomcat has no version_url configured, cannot resolve versions (version discovery drives the download template)"
-                );
+                return Err(err(i18n::tomcat_no_version_url_resolve(), locale));
             }
             resolve_tomcat_version(
                 &client,
@@ -123,10 +124,7 @@ impl SdkManager {
             if version_url.is_empty() && version_fallback_url.as_ref().is_none_or(|s| s.is_empty()) {
                 // 无版本发现源 → 仅支持精确版本
                 if !version_input.contains('.') {
-                    bail!(
-                        "exact version required, fuzzy '{}' not supported (no version_url configured)",
-                        version_input
-                    );
+                    return Err(err(i18n::exact_version_required(version_input), locale));
                 }
                 let fv = version_input.split('.').next().map(|v| v.to_string());
                 ResolvedVersion {
@@ -171,7 +169,7 @@ impl SdkManager {
         };
 
         // resolve 已完成,先停止 spinner（finish 定格帧也供非 TTY 之外的展示收尾）
-        resolve_pb.finish_with_message(format!("✅ Resolved: {} → {}", version_input, resolved.full_version));
+        resolve_pb.finish_with_message(i18n::resolved(version_input, &resolved.full_version).at(locale));
         info!(
             resolved = %resolved.full_version,
             fuzzy = resolved.fuzzy_matched,
@@ -196,6 +194,7 @@ impl SdkManager {
         let started = Instant::now();
         let mut timings = StageTimings::default();
         let mut stage_start = started;
+        let locale = self.sink.locale();
 
         // 先清理该 sdk 上次中断的残留，避免旧 sdk.zip/extracted 污染本次
         let sdk_tmp_root = get_sdkm_home()?.join(SDKM_TMP_DIR).join(&sdk_name);
@@ -204,8 +203,10 @@ impl SdkManager {
             let dir = sdk_tmp_root.clone();
             if let Err(e) = run_blocking(move || fs::remove_dir_all(&dir)).await {
                 warn!(path = %sdk_tmp_root.display(), error = %e, "failed to clean stale tmp");
-                self.sink
-                    .warning(format!("failed to clean stale tmp at {}: {}", sdk_tmp_root.display(), e));
+                self.sink.warning_msg(i18n::stale_tmp_clean_failed(
+                    &sdk_tmp_root.display().to_string(),
+                    &e.to_string(),
+                ));
             }
         }
 
@@ -216,19 +217,14 @@ impl SdkManager {
         let version_dir = store_dir.join(&sdk_name).join(full_version);
         if version_dir.exists() {
             info!(path = %version_dir.display(), "version already installed");
-            self.sink
-                .warning(format!("{} {} is already installed locally.", sdk_name, full_version));
-            self.sink.info(format!(
-                "If you want to reinstall, remove it first: delete {}",
-                version_dir.display()
-            ));
+            self.sink.warning_msg(i18n::already_installed(&sdk_name, full_version));
+            self.sink.info_msg(i18n::reinstall_hint(&version_dir.display().to_string()));
             if auto_switch {
                 self.switch_sdk_to_version(sdk, full_version)?;
             }
             return Ok(());
         }
-        self.sink
-            .info(format!("{} {} is not installed locally, proceeding...", sdk_name, full_version));
+        self.sink.info_msg(i18n::not_installed_proceeding(&sdk_name, full_version));
 
         // ── Phase 3: 构建下载 URL（主/备 + 候选源）────────────────
         let plan = select_download_planner(sdk_conf, resolved).plan(&DownloadContext {
@@ -257,11 +253,7 @@ impl SdkManager {
                 fallback_group = Some((raw, fb_candidates));
             }
         }
-        self.sink.detail(format!(
-            "Download URL: {} ({} candidate source(s))",
-            download_url,
-            candidates.len()
-        ));
+        self.sink.detail_msg(i18n::download_url_detail(&download_url, candidates.len()));
         debug!(url = %download_url, candidates = candidates.len(), "download planned");
         info!(candidates = candidates.len(), "download candidate sources selected");
         // 外层主备策略：有备援（多候选 / 异形态备源）时单次尝试，失败立刻切；
@@ -276,22 +268,22 @@ impl SdkManager {
         let sdkm_home = get_sdkm_home()?;
         let tmp_root = sdkm_home.join(SDKM_TMP_DIR);
         let tmp_dir = tmp_root.join(&sdk_name).join(full_version);
-        try_bug!(fs::create_dir_all(&tmp_dir).context("Failed to create temporary directory"));
+        try_bug!(lctx(fs::create_dir_all(&tmp_dir), i18n::tmp_create_failed(), locale));
         let mut tmp_guard = TmpGuard {
             dir: &tmp_dir,
             armed: true,
         };
-        self.sink.detail(format!("Temporary directory: {}", tmp_dir.display()));
+        self.sink.detail_msg(i18n::tmp_dir_detail(&tmp_dir.display().to_string()));
 
         let archive_filename = derive_archive_filename(&download_url);
         let tmp_archive_path = tmp_dir.join(&archive_filename);
         let tmp_extracted_path = tmp_dir.join("extracted");
 
         // ── Phase 5: 下载（候选源探测 + 失败切换 + 跨源续传）────────
-        let download_client = build_download_client(&self.config.network)?;
+        let download_client = build_download_client(&self.config.network, locale)?;
         let download_pb = self
             .sink
-            .progress(ProgressKind::Download, format!("Downloading {} {}...", sdk_name, full_version));
+            .progress(ProgressKind::Download, i18n::downloading(&sdk_name, full_version).at(locale));
 
         let download_result = download_best(
             &download_client,
@@ -311,10 +303,8 @@ impl SdkManager {
                     return Err(err);
                 };
                 // 主源/候选全失败，尝试异形态备源（文件名不同，独立临时文件）
-                self.sink.warning(format!(
-                    "Primary download failed, trying fallback URL: {}",
-                    truncate(&fallback_raw, 80)
-                ));
+                self.sink
+                    .warning_msg(i18n::primary_failed_try_fallback(&truncate(&fallback_raw, 80)));
                 // 备源切换细节记 debug（请求 URL 已由 downloader 在 info 记录），warn 只留错误链
                 debug!(fallback_url = %fallback_raw, "switching to fallback download source");
                 warn!(error = %format!("{err:#}"), "primary download failed, trying fallback");
@@ -323,7 +313,7 @@ impl SdkManager {
                 download_pb.finish_and_clear();
                 let fallback_pb = self
                     .sink
-                    .progress(ProgressKind::Download, format!("Downloading {} {}...", sdk_name, full_version));
+                    .progress(ProgressKind::Download, i18n::downloading(&sdk_name, full_version).at(locale));
                 let fallback_archive_path = tmp_dir.join(derive_archive_filename(&fallback_raw));
                 // 备源组内部仍是候选链：多候选时单次尝试，单候选（最后兜底）才重试 1 次
                 let fallback_attempts = if fallback_candidates.len() > 1 { 1 } else { 2 };
@@ -339,11 +329,11 @@ impl SdkManager {
                 (fallback_archive_path, fallback_pb)
             }
         };
-        active_pb.finish_with_message(format!("✅ Downloaded {} {}", sdk_name, full_version));
+        active_pb.finish_with_message(i18n::downloaded(&sdk_name, full_version).at(locale));
         info!(archive = %final_archive_path.display(), "download completed");
         timings.mark(Stage::Download, &mut stage_start, Instant::now());
         if active_pb.is_cancelled() {
-            bail!("install cancelled");
+            return Err(err(i18n::install_cancelled(), locale));
         }
 
         // ── Phase 6: 解压 ────────────────────────────────────────
@@ -355,64 +345,69 @@ impl SdkManager {
         };
         let extract_pb = self
             .sink
-            .progress(extract_kind, format!("Extracting {} {}...", sdk_name, full_version));
+            .progress(extract_kind, i18n::extracting(&sdk_name, full_version).at(locale));
         // 解压是 10~30s 纯 CPU+IO 长段，走阻塞线程池；pb 随闭包移入并带回，外层继续收尾
         let archive = actual_archive_path.clone();
         let dest = tmp_extracted_path.clone();
         let (res, extract_pb) = run_blocking(move || {
-            let r = extract_archive(&archive, &dest, extract_pb.as_ref());
-            (r, extract_pb)
+            i18n::with_locale(locale, || {
+                let r = extract_archive(&archive, &dest, extract_pb.as_ref());
+                (r, extract_pb)
+            })
         })
         .await?;
         try_bug!(res);
-        extract_pb.finish_with_message(format!("✅ Extracted {} {}", sdk_name, full_version));
+        extract_pb.finish_with_message(i18n::extracted(&sdk_name, full_version).at(locale));
         info!(dest = %tmp_extracted_path.display(), "archive extracted");
         timings.mark(Stage::Extract, &mut stage_start, Instant::now());
 
         // ── Phase 7: 验证解压结果 ────────────────────────────────
         if !tmp_extracted_path.exists() {
-            cleanup_temp_blocking(&tmp_dir).await?;
-            bail_bug!("Extraction failed: no output directory found");
+            cleanup_temp_blocking(&tmp_dir, locale).await?;
+            bail_bug!(i18n::extract_no_output().at(locale));
         }
 
         if extract_pb.is_cancelled() {
-            bail!("install cancelled");
+            return Err(err(i18n::install_cancelled(), locale));
         }
 
         // ── Phase 8: 目录调整（归一化 + macOS bundle 摊平）─────────
-        let move_pb = self
-            .sink
-            .progress(ProgressKind::Verify, "Verifying installation...".to_string());
+        let move_pb = self.sink.progress(ProgressKind::Verify, i18n::verifying().at(locale));
         let src = tmp_extracted_path.clone();
         let dst = version_dir.clone();
         let norm_bin_dir = sdk_conf.bin_dir.clone();
-        try_bug!(run_blocking(move || normalize_extracted_dir(&src, &dst, norm_bin_dir.as_deref())).await?);
-        move_pb.finish_with_message(format!("📂 Moved to {}", version_dir.display()));
+        try_bug!(
+            run_blocking(move || i18n::with_locale(locale, || normalize_extracted_dir(
+                &src,
+                &dst,
+                norm_bin_dir.as_deref()
+            )))
+            .await?
+        );
+        move_pb.finish_with_message(i18n::moved_to(&version_dir.display().to_string()).at(locale));
         info!(path = %version_dir.display(), "install directory normalized");
         timings.mark(Stage::Normalize, &mut stage_start, Instant::now());
         if move_pb.is_cancelled() {
             remove_dir_blocking(version_dir.clone()).await;
-            bail!("install cancelled");
+            return Err(err(i18n::install_cancelled(), locale));
         }
 
         // ── Phase 9: 验证安装 ────────────────────────────────────
         // 9a 完整性硬校验：目录缺失/空 → 回滚（真解压 bug）
-        let verify_pb = self
-            .sink
-            .progress(ProgressKind::Verify, "Verifying installation...".to_string());
+        let verify_pb = self.sink.progress(ProgressKind::Verify, i18n::verifying().at(locale));
         let dir = version_dir.clone();
-        let verify = run_blocking(move || verify_extraction(&dir)).await;
+        let verify = run_blocking(move || i18n::with_locale(locale, || verify_extraction(&dir))).await;
         if let Err(e) = verify {
             remove_dir_blocking(version_dir.clone()).await;
-            cleanup_temp_blocking(&tmp_dir).await?;
-            bail_bug!("Installation verification failed: {}. Rolled back.", e);
+            cleanup_temp_blocking(&tmp_dir, locale).await?;
+            bail_bug!(i18n::verify_failed_rollback(&e.to_string()).at(locale));
         }
-        verify_pb.finish_with_message(format!("✅ Verified {} {}", sdk_name, full_version));
+        verify_pb.finish_with_message(i18n::verified(&sdk_name, full_version).at(locale));
         info!("install verification passed");
         timings.mark(Stage::Verify, &mut stage_start, Instant::now());
         if verify_pb.is_cancelled() {
             remove_dir_blocking(version_dir.clone()).await;
-            bail!("install cancelled");
+            return Err(err(i18n::install_cancelled(), locale));
         }
 
         // 9b bin_dir 布局软警告：不在版本根时不回滚（中间目录未提升掉 /
@@ -422,40 +417,35 @@ impl SdkManager {
             if !version_dir.join(d).is_dir() {
                 let dir = version_dir.clone();
                 let name = d.to_string();
-                let hit = run_blocking(move || locate_bin_dir(&dir, &name)).await.unwrap_or(None);
+                let hit = run_blocking(move || i18n::with_locale(locale, || locate_bin_dir(&dir, &name)))
+                    .await
+                    .unwrap_or(None);
                 match hit {
-                    // 前缀 "bin dir mismatch for `<sdk>`" 是 GUI 翻译层的解析锚点（取 SDK 名），
-                    // 改动前缀时同步更新 sdkm-gui 的 errors::translate
-                    Some(rel) => self.sink.warning(format!(
-                        "bin dir mismatch for `{}`: '{}' not at version root (found at '{}') — fix: sdkm config set sdk.{}.bin_dir {}",
-                        sdk_name,
+                    Some(rel) => {
+                        self.sink
+                            .warning_msg(i18n::bin_dir_mismatch_found(&sdk_name, d, &rel.display().to_string()))
+                    }
+                    None => self.sink.warning_msg(i18n::bin_dir_mismatch_missing(
+                        &sdk_name,
                         d,
-                        rel.display(),
-                        sdk_name,
-                        rel.display()
-                    )),
-                    None => self.sink.warning(format!(
-                        "bin dir mismatch for `{}`: '{}' not found in '{}' — unexpected package layout, SDK may be unusable",
-                        sdk_name,
-                        d,
-                        version_dir.display()
+                        &version_dir.display().to_string(),
                     )),
                 }
             }
         }
 
         // ── Phase 10: 清理临时文件 ──────────────────────────────
-        cleanup_temp_blocking(&tmp_dir).await?;
+        cleanup_temp_blocking(&tmp_dir, locale).await?;
         tmp_guard.armed = false;
-        self.sink.detail("Temporary files cleaned up.".to_string());
+        self.sink.detail_msg(i18n::tmp_cleaned());
 
         // ── Phase 11: 自动切换 ──────────────────────────────────
         if verify_pb.is_cancelled() {
-            bail!("install cancelled");
+            return Err(err(i18n::install_cancelled(), locale));
         }
         if auto_switch {
             info!("auto-switching after install");
-            self.sink.info(format!("🔗 Switching {} to {}...", sdk_name, full_version));
+            self.sink.info_msg(i18n::auto_switching(&sdk_name, full_version));
             self.switch_sdk_to_version(sdk, full_version)?;
         }
 
@@ -463,13 +453,9 @@ impl SdkManager {
         timings.summarize(started);
         info!(switched = auto_switch, "install completed");
         if auto_switch {
-            self.sink
-                .success(format!("{} {} installed and switched successfully!", sdk_name, full_version));
+            self.sink.success_msg(i18n::installed_and_switched(&sdk_name, full_version));
         } else {
-            self.sink.success(format!(
-                "{} {} installed successfully! (not switched, use 'sdkm switch {} {}' to activate)",
-                sdk_name, full_version, sdk_name, full_version
-            ));
+            self.sink.success_msg(i18n::installed_not_switched(&sdk_name, full_version));
         }
 
         Ok(())
@@ -492,9 +478,9 @@ impl Drop for TmpGuard<'_> {
 
 /// 清理临时目录
 /// 临时目录清理可能删大量文件（秒级），走阻塞线程池
-async fn cleanup_temp_blocking(tmp_dir: &Path) -> Result<()> {
+async fn cleanup_temp_blocking(tmp_dir: &Path, locale: i18n::Locale) -> Result<()> {
     let dir = tmp_dir.to_path_buf();
-    run_blocking(move || cleanup_temp(&dir)).await?
+    run_blocking(move || i18n::with_locale(locale, || cleanup_temp(&dir))).await?
 }
 
 /// 失败回滚的目录删除，同样走阻塞线程池
@@ -504,7 +490,7 @@ async fn remove_dir_blocking(dir: PathBuf) {
 
 fn cleanup_temp(tmp_dir: &PathBuf) -> Result<()> {
     if tmp_dir.exists() {
-        fs::remove_dir_all(tmp_dir).context("Failed to clean up temporary directory")?;
+        lctx(fs::remove_dir_all(tmp_dir), i18n::tmp_cleanup_failed(), i18n::context_locale())?;
     }
     if let Some(parent) = tmp_dir.parent()
         && parent.exists()

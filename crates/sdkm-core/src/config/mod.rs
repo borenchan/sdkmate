@@ -4,10 +4,11 @@
 
 #[cfg(unix)]
 use crate::env::migrate_env_file;
-use crate::report::EventSink;
+use crate::i18n;
+use crate::report::{EventSink, err, lctx};
 #[cfg(unix)]
 use crate::shell::inject::inject_env_source;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use sdkm_util::builtin::{SdkSeed, all_seeds, find_seed, is_builtin_sdk};
 use sdkm_util::config_helper::{
     ArchStyle, OsStyle, PLACEHOLDER_SDKM_HOME_DIR, PLACEHOLDER_SDKS_INSTALL_DIR, TemplateRenderer,
@@ -481,15 +482,18 @@ impl SdkmConfig {
 
     pub fn read_from_disk() -> Result<SdkmConfig> {
         if let Ok(raw) = fs::read_to_string(get_sdkm_config_path()?) {
-            let mut config: SdkmConfig =
-                toml::from_str(raw.as_str()).context("Failed to parse toml file,please check config.toml syntax!")?;
+            let mut config: SdkmConfig = lctx(
+                toml::from_str(raw.as_str()),
+                i18n::config_parse_failed(),
+                i18n::context_locale(),
+            )?;
             // 默认值补全（静默）：补全缺失内置 SDK / 老配置缺的新源地址字段，有改动才写回一次
             if config.merge_seed_defaults() {
                 config.atomic_write_to_disk()?;
             }
             return Ok(config);
         }
-        anyhow::bail!("Failed to read sdkm config! please try again after executing `sdkm init` in sdkm home dir")
+        Err(err(i18n::config_read_failed(), i18n::context_locale()))
     }
 
     /// 解析 symlink_dir 实际路径：None → 跟随 home（`<home>/links`）；Some → 用户自定义值。
@@ -531,10 +535,14 @@ impl SdkmConfig {
     /// 4. 失败时清理临时文件
     pub fn atomic_write_to_disk(&self) -> Result<()> {
         let config_path = get_sdkm_config_path()?;
-        let dir = config_path.parent().context("config file has no parent directory")?;
+        let dir = lctx(config_path.parent(), i18n::config_no_parent(), i18n::context_locale())?;
 
         // 序列化为 TOML
-        let content = toml::to_string_pretty(self).context("Failed to serialize config to TOML")?;
+        let content = lctx(
+            toml::to_string_pretty(self),
+            i18n::config_serialize_failed(),
+            i18n::context_locale(),
+        )?;
 
         // 生成临时文件名（基于时间戳，防并发冲突）
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
@@ -543,9 +551,9 @@ impl SdkmConfig {
 
         // 写临时 + rename，任一步失败都清理临时文件
         let result = fs::write(&tmp_path, &content)
-            .context("Failed to write temporary config file")
+            .context(i18n::config_tmp_write_failed().at(i18n::context_locale()))
             .and_then(|()| {
-                fs::rename(&tmp_path, &config_path).context("Failed to rename temporary config to final path")
+                fs::rename(&tmp_path, &config_path).context(i18n::config_rename_failed().at(i18n::context_locale()))
             });
         if let Err(e) = result {
             let _ = fs::remove_file(&tmp_path); // 尽力清理
@@ -564,12 +572,18 @@ impl SdkmConfig {
         self.sdks.iter_mut().find(|s| s.name == sdk.as_str())
     }
     pub fn find_sdk_ok(&self, sdk: &SdkId) -> Result<&SdkConfig> {
-        self.find_sdk(sdk)
-            .ok_or_else(|| anyhow::anyhow!("Unregistered SDK:`{}` please check config!", sdk))
+        lctx(
+            self.find_sdk(sdk),
+            i18n::unregistered_sdk_check(sdk.as_str()),
+            i18n::context_locale(),
+        )
     }
     pub fn find_sdk_mut_ok(&mut self, sdk: &SdkId) -> Result<&mut SdkConfig> {
-        self.find_sdk_mut(sdk)
-            .ok_or_else(|| anyhow::anyhow!("Unregistered SDK:`{}` please check config!", sdk))
+        lctx(
+            self.find_sdk_mut(sdk),
+            i18n::unregistered_sdk_check(sdk.as_str()),
+            i18n::context_locale(),
+        )
     }
     pub fn exist_sdk(&self, sdk: &SdkId) -> bool {
         self.find_sdk(sdk).is_some()
@@ -634,7 +648,7 @@ impl SdkmConfig {
             if !raw.is_empty() {
                 let candidate = PathBuf::from(expand_tilde(raw));
                 if candidate.is_dir() {
-                    bail!("`env_file` must be a file path, but `{}` is a directory", candidate.display());
+                    return Err(err(i18n::env_file_is_dir(&candidate.display().to_string()), sink.locale()));
                 }
             }
         }
@@ -644,11 +658,11 @@ impl SdkmConfig {
 
         // 原子写入磁盘，失败时自动回滚
         if let Err(e) = self.atomic_write_to_disk() {
-            sink.warning("Failed to write config, rolling back...".to_string());
+            sink.warning_msg(i18n::write_rolling_back());
             if rollback_config(&snapshot).is_err() {
                 if rollback_config_from_raw(&snapshot).is_err() {
-                    sink.warning("Config rollback failed! Your config file may be corrupted.".to_string());
-                    sink.detail("Manual recovery may be needed. Re-run `sdkm init --force` to reset.".to_string());
+                    sink.warning_msg(i18n::rollback_failed_corrupt());
+                    sink.detail_msg(i18n::manual_recovery_hint());
                 }
             }
             return Err(sdkm_util::consts::BugReportError::wrap(e));
@@ -682,12 +696,12 @@ impl SdkmConfig {
         #[cfg(unix)]
         {
             if let Err(e) = migrate_env_file(old, &new) {
-                sink.warning(format!("Failed to migrate env file content: {e}"));
-                sink.detail("Re-run `sdkm init` and switch SDKs again to rebuild it.".to_string());
+                sink.warning_msg(i18n::env_file_migrate_failed(&e.to_string()));
+                sink.detail_msg(i18n::env_file_rebuild_hint());
             }
             // 重定向 profile source 行（复用 init 的精准注入：删旧 sdkm 块 + 插入新路径块）
             if let Err(e) = inject_env_source(sink) {
-                sink.warning(format!("Failed to update env file source line in profile: {e}"));
+                sink.warning_msg(i18n::env_source_redirect_failed(&e.to_string()));
             }
         }
         #[cfg(not(unix))]
@@ -746,14 +760,14 @@ impl SdkmConfig {
     pub fn set_sdk_sources(&mut self, updates: &[SdkSourceUpdate], sink: &dyn EventSink) -> Result<()> {
         for u in updates {
             if self.find_sdk_by_name(&u.name).is_err() {
-                bail!("SDK '{}' not found in config", u.name);
+                return Err(err(i18n::sdk_not_found(&u.name), sink.locale()));
             }
             // bin_dir 与 CLI 一致：只允许单级目录名（禁止路径分隔符），空串 = SDK 根目录
             if let Some(bin) = &u.bin_dir {
                 let trimmed = bin.trim();
                 if !trimmed.is_empty() {
                     validate_by_type(trimmed, &ValueType::FreeString)
-                        .with_context(|| format!("Invalid bin_dir '{}' for SDK '{}'", trimmed, u.name))?;
+                        .map_err(|e| e.context(i18n::invalid_bin_dir(trimmed, &u.name).at(sink.locale())))?;
                 }
             }
         }
@@ -782,10 +796,10 @@ impl SdkmConfig {
             }
         }
         if let Err(e) = self.atomic_write_to_disk() {
-            sink.warning("Failed to write config, rolling back...".to_string());
+            sink.warning_msg(i18n::write_rolling_back());
             if rollback_config(&snapshot).is_err() && rollback_config_from_raw(&snapshot).is_err() {
-                sink.warning("Config rollback failed! Your config file may be corrupted.".to_string());
-                sink.detail("Manual recovery may be needed. Re-run `sdkm init --force` to reset.".to_string());
+                sink.warning_msg(i18n::rollback_failed_corrupt());
+                sink.detail_msg(i18n::manual_recovery_hint());
             }
             return Err(sdkm_util::consts::BugReportError::wrap(e));
         }
@@ -798,11 +812,7 @@ impl SdkmConfig {
         // 检查是否可删除
         let meta = self.key_meta_for(key);
         if !meta.deletable {
-            bail!(
-                "Cannot delete config key '{}'. It is a required field or belongs to a built-in SDK.\nUse `sdkm config set {} <value>` to modify it instead.",
-                key.display(),
-                key.display()
-            );
+            return Err(err(i18n::key_not_deletable(&key.display()), sink.locale()));
         }
 
         let snapshot = take_config_snapshot()?;
@@ -814,10 +824,10 @@ impl SdkmConfig {
 
         // 原子写入磁盘
         if let Err(e) = self.atomic_write_to_disk() {
-            sink.warning("Failed to write config, rolling back...".to_string());
+            sink.warning_msg(i18n::write_rolling_back());
             if rollback_config(&snapshot).is_err() {
                 if rollback_config_from_raw(&snapshot).is_err() {
-                    sink.warning("Config rollback failed! Your config file may be corrupted.".to_string());
+                    sink.warning_msg(i18n::rollback_failed_corrupt());
                 }
             }
             return Err(sdkm_util::consts::BugReportError::wrap(e));
@@ -892,10 +902,10 @@ impl SdkmConfig {
         self.apply_reset(target, is_china_mainland_timezone())?;
 
         if let Err(e) = self.atomic_write_to_disk() {
-            sink.warning("Failed to write config, rolling back...".to_string());
+            sink.warning_msg(i18n::write_rolling_back());
             if rollback_config(&snapshot).is_err() && rollback_config_from_raw(&snapshot).is_err() {
-                sink.warning("Config rollback failed! Your config file may be corrupted.".to_string());
-                sink.detail("Manual recovery may be needed. Re-run `sdkm init --force` to reset.".to_string());
+                sink.warning_msg(i18n::rollback_failed_corrupt());
+                sink.detail_msg(i18n::manual_recovery_hint());
             }
             return Err(sdkm_util::consts::BugReportError::wrap(e));
         }
@@ -932,10 +942,7 @@ impl SdkmConfig {
             ResetTarget::SdkField { name, field } => {
                 self.ensure_builtin_entry(name)?;
                 if matches!(field, SdkField::CurrentVersion) {
-                    bail!(
-                        "`sdk.{}.current_version` is runtime state maintained by `sdkm switch` and cannot be reset.",
-                        name
-                    );
+                    return Err(err(i18n::current_version_not_resettable_full(name), i18n::context_locale()));
                 }
                 vec![ConfigKey::Sdk {
                     name: name.clone(),
@@ -964,7 +971,7 @@ impl SdkmConfig {
                 ConfigKey::NetworkGithubDownloadMirror => {
                     self.network.github_download_mirror = default_download_mirror(china_tz);
                 }
-                _ => bail!("`{}` is not a network setting", key.display()),
+                _ => return Err(err(i18n::not_network_setting(&key.display()), i18n::context_locale())),
             },
             ResetTarget::Sdks => {
                 // 跳过自定义 SDK（无种子默认）；保留各 SDK 的 current_version 运行状态
@@ -1001,7 +1008,9 @@ impl SdkmConfig {
                         SdkField::OsStyle => cur.os_style = seed.os_style,
                         SdkField::ArchStyle => cur.arch_style = seed.arch_style,
                         SdkField::AddToPath => cur.add_to_path = seed.add_to_path,
-                        SdkField::CurrentVersion => bail!("`current_version` cannot be reset"),
+                        SdkField::CurrentVersion => {
+                            return Err(err(i18n::current_version_not_resettable(), i18n::context_locale()));
+                        }
                     }
                 }
             }
@@ -1013,19 +1022,18 @@ impl SdkmConfig {
     fn ensure_builtin_entry(&self, name: &str) -> Result<()> {
         self.find_sdk_by_name(name)?;
         if !is_builtin_sdk(name) {
-            bail!(
-                "SDK '{}' is a custom SDK with no built-in defaults. Use `sdkm config set` / `sdkm config delete` to adjust it.",
-                name
-            );
+            return Err(err(i18n::custom_sdk_no_defaults(name), i18n::context_locale()));
         }
         Ok(())
     }
 
     /// 编译期种子 → config 条目（reset 的默认值来源）
     fn seed_sdk_entry(&self, name: &str) -> Result<SdkConfig> {
-        find_seed(name)
-            .map(seed_to_config)
-            .with_context(|| format!("SDK '{}' has no built-in seed", name))
+        lctx(
+            find_seed(name).map(seed_to_config),
+            i18n::sdk_no_seed(name),
+            i18n::context_locale(),
+        )
     }
 
     /// 获取键名元数据（内置 SDK 字段不可删除）
@@ -1130,21 +1138,17 @@ impl SdkmConfig {
     pub fn add_sdk(&mut self, sdk_config: SdkConfig, sink: &dyn EventSink) -> Result<()> {
         // 检查是否重名
         if self.sdks.iter().any(|s| s.name == sdk_config.name) {
-            bail!(
-                "SDK '{}' already exists in config. Use `sdkm config set sdk.{}.xxx <value>` to modify it.",
-                sdk_config.name,
-                sdk_config.name
-            );
+            return Err(err(i18n::sdk_already_exists(&sdk_config.name), sink.locale()));
         }
 
         let snapshot = take_config_snapshot()?;
         self.sdks.push(sdk_config);
 
         if let Err(e) = self.atomic_write_to_disk() {
-            sink.warning("Failed to write config, rolling back...".to_string());
+            sink.warning_msg(i18n::write_rolling_back());
             if rollback_config(&snapshot).is_err() {
                 if rollback_config_from_raw(&snapshot).is_err() {
-                    sink.warning("Config rollback failed!".to_string());
+                    sink.warning_msg(i18n::rollback_failed());
                 }
             }
             return Err(sdkm_util::consts::BugReportError::wrap(e));
@@ -1157,26 +1161,23 @@ impl SdkmConfig {
     pub fn remove_sdk(&mut self, name: &str, sink: &dyn EventSink) -> Result<()> {
         // 内置 SDK 不可移除
         if is_builtin_sdk(name) {
-            bail!(
-                "Cannot remove built-in SDK '{}'. Use `sdkm config set` to modify its fields.",
-                name
-            );
+            return Err(err(i18n::builtin_sdk_not_removable(name), sink.locale()));
         }
 
         // 检查 SDK 是否存在
         let index = self.sdks.iter().position(|s| s.name == name);
         if index.is_none() {
-            bail!("SDK '{}' not found in config.", name);
+            return Err(err(i18n::sdk_not_found_dot(name), sink.locale()));
         }
 
         let snapshot = take_config_snapshot()?;
         self.sdks.remove(index.unwrap());
 
         if let Err(e) = self.atomic_write_to_disk() {
-            sink.warning("Failed to write config, rolling back...".to_string());
+            sink.warning_msg(i18n::write_rolling_back());
             if rollback_config(&snapshot).is_err() {
                 if rollback_config_from_raw(&snapshot).is_err() {
-                    sink.warning("Config rollback failed!".to_string());
+                    sink.warning_msg(i18n::rollback_failed());
                 }
             }
             return Err(sdkm_util::consts::BugReportError::wrap(e));
@@ -1189,10 +1190,11 @@ impl SdkmConfig {
 
     /// 按 SDK name 字符串查找
     pub fn find_sdk_by_name(&self, name: &str) -> Result<&SdkConfig> {
-        self.sdks
-            .iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| anyhow::anyhow!("SDK '{}' not found in config.", name))
+        lctx(
+            self.sdks.iter().find(|s| s.name == name),
+            i18n::sdk_not_found_dot(name),
+            i18n::context_locale(),
+        )
     }
 
     /// 按 SDK name 字符串可变查找

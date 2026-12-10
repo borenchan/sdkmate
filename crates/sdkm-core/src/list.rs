@@ -6,7 +6,7 @@ use crate::version::{
     ResolvedVersion, VersionSource, fetch_java_list_majors, fetch_tomcat_entries, fetch_version_data,
     get_version_discovery, list_java_versions,
 };
-use anyhow::{Result, bail};
+use anyhow::Result;
 use sdkm_util::builtin::DedicatedSdk;
 use sdkm_util::path::{dir_link_target, get_installed_sdks_dir};
 use sdkm_util::sdk::SdkId;
@@ -218,7 +218,7 @@ impl SdkManager {
     #[instrument(skip(self), err(Debug), fields(sdk = %sdk, limit))]
     pub async fn fetch_remote_versions_async(&self, sdk: &SdkId, limit: u32) -> Result<RemoteVersionResult> {
         let sdk_conf = self.config.find_sdk_ok(sdk)?;
-        let client = build_reqwest_client(&self.config.network)?;
+        let client = build_reqwest_client(&self.config.network, self.sink.locale())?;
         let sdk_name = sdk.to_string();
         let cache_key = sdk_name.to_lowercase();
         let ttl = self.config.network.cache_ttl_secs as u64;
@@ -234,13 +234,17 @@ impl SdkManager {
 
         // 无版本发现源 → 无法列出远程版本
         if version_url.is_empty() && secondary_url.as_ref().is_none_or(|s: &String| s.is_empty()) {
-            bail!("{} has no version_url configured, cannot list remote versions", sdk_name);
+            return Err(crate::report::err(
+                crate::i18n::sdk_no_version_url_list(&sdk_name),
+                self.sink.locale(),
+            ));
         }
 
         // 拉取时显示 spinner（GH 版本源自动补 per_page=100）；空版本输入 → 拉取列表文案
-        let pb = self
-            .sink
-            .progress(ProgressKind::Resolve, format!("Fetching remote versions for {}...", sdk_name));
+        let pb = self.sink.progress(
+            ProgressKind::Resolve,
+            crate::i18n::fetching_remote(&sdk_name).at(self.sink.locale()),
+        );
         let primary_url = ensure_per_page(&version_url);
         let source = VersionSource {
             primary_url,
@@ -278,7 +282,10 @@ impl SdkManager {
             Some(DedicatedSdk::Tomcat) => {
                 if version_url.is_empty() {
                     pb.finish_and_clear();
-                    bail!("tomcat has no version_url configured, cannot list remote versions");
+                    return Err(crate::report::err(
+                        crate::i18n::tomcat_no_version_url_list(),
+                        self.sink.locale(),
+                    ));
                 }
                 let items = fetch_tomcat_entries(
                     &client,
@@ -305,11 +312,11 @@ impl SdkManager {
                 )
                 .await?;
                 let strategy = get_version_discovery(sdk, &version_url);
-                let parsed = strategy.parse_version_data(&body)?;
+                let parsed = crate::i18n::with_locale(self.sink.locale(), || strategy.parse_version_data(&body))?;
                 (parsed, source_display_url)
             }
         };
-        pb.finish_with_message(format!("✅ Fetched remote versions for {}", sdk_name));
+        pb.finish_with_message(crate::i18n::fetched_remote(&sdk_name).at(self.sink.locale()));
 
         // 用本地安装状态补充信息
         let local_versions = self.list_local_sdk_versions(sdk)?;

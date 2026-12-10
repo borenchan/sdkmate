@@ -12,11 +12,12 @@
 // 复制不跟随任何链接（mise 教训：copy 跟随软链会展开甚至死循环）；目录内部布局不改动，
 // bin_dir 不可见只发软警告（同 install Phase 9b）。
 
+use crate::i18n::{self, Locale};
 use crate::install::extractor::locate_bin_dir;
 use crate::manager::SdkManager;
-use crate::report::ProgressKind;
+use crate::report::{ProgressKind, err, lctx};
 use crate::runtime::run_blocking;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use sdkm_util::path::{get_installed_sdks_dir, strip_verbatim};
 use sdkm_util::sdk::SdkId;
 use std::fs;
@@ -55,71 +56,61 @@ impl SdkManager {
     ) -> Result<()> {
         // SDK 必须已注册（与 switch/install 同门槛）
         let bin_dir = self.config.find_sdk_ok(sdk)?.bin_dir.clone();
-        let version = validate_import_version(version)?;
+        let locale = self.sink.locale();
+        let version = validate_import_version(version, locale)?;
         let target_dir = get_installed_sdks_dir()?.join(sdk.to_string()).join(version);
-        let source = inspect_import_source(src_dir, mode)?;
+        let source = inspect_import_source(src_dir, mode, locale)?;
         // 目标唯一性：symlink_metadata 不跟随，断链槽位也算已占用
         if fs::symlink_metadata(&target_dir).is_ok() {
-            bail!(
-                "`{}` version `{}` already exists at `{}`; choose another version name or uninstall it first",
-                sdk,
-                version,
-                target_dir.display()
-            );
+            return Err(err(
+                i18n::import_version_exists(sdk.as_str(), version, &target_dir.display().to_string()),
+                locale,
+            ));
         }
-        check_import_overlap(&source.canonical, &target_dir)?;
+        check_import_overlap(&source.canonical, &target_dir, locale)?;
         if mode == ImportMode::Move {
-            check_move_source_safety(&source.canonical)?;
+            check_move_source_safety(&source.canonical, locale)?;
         }
 
-        let verb = match mode {
-            ImportMode::Copy => "copying",
-            ImportMode::Move => "moving",
-            ImportMode::Link => "linking",
-        };
         // 展示用路径剥 `\\?\` verbatim 前缀（canonicalize 产物，用户看着像乱码）
         let source_display = strip_verbatim(source.canonical.clone());
-        self.sink.info(format!(
-            "importing `{}` `{}` from `{}` ({verb})...",
-            sdk,
+        self.sink.info_msg(i18n::importing_mode(
+            sdk.as_str(),
             version,
-            source_display.display()
+            &source_display.display().to_string(),
+            mode,
         ));
 
         match mode {
             ImportMode::Link => {
-                create_import_link(&source.canonical, &target_dir)?;
+                create_import_link(&source.canonical, &target_dir, locale)?;
             }
             ImportMode::Copy | ImportMode::Move => {
-                let pb = self
-                    .sink
-                    .progress(ProgressKind::Import, format!("Importing {} {}...", sdk, version));
+                let pb = self.sink.progress(
+                    ProgressKind::Import,
+                    i18n::import_progress_title(sdk.as_str(), version).at(locale),
+                );
                 let src = source.canonical.clone();
                 let dst = target_dir.clone();
                 let delete_source = mode == ImportMode::Move;
                 let (res, pb) = run_blocking(move || {
-                    let r = import_dir_staged(&src, &dst, delete_source, pb.as_ref());
+                    let r = i18n::with_locale(locale, || import_dir_staged(&src, &dst, delete_source, pb.as_ref()));
                     (r, pb)
                 })
                 .await?;
                 res?;
-                pb.finish_with_message(format!("✅ Imported {} {}", sdk, version));
+                pb.finish_with_message(format!("✅ {}", i18n::import_progress_done(sdk.as_str(), version).at(locale)));
             }
         }
 
         self.warn_bin_dir_layout(sdk, &target_dir, bin_dir.as_deref());
         let done = match mode {
-            ImportMode::Link => format!(
-                "linked `{}` version `{}` → `{}` (external install; uninstall removes only the link)",
-                sdk,
-                version,
-                source_display.display()
-            ),
-            ImportMode::Move => format!("imported `{}` version `{}` to store (source removed)", sdk, version),
-            ImportMode::Copy => format!("imported `{}` version `{}` to store (source kept)", sdk, version),
+            ImportMode::Link => i18n::import_linked(sdk.as_str(), version, &source_display.display().to_string()),
+            ImportMode::Move => i18n::import_success_moved(sdk.as_str(), version),
+            ImportMode::Copy => i18n::import_success_copied(sdk.as_str(), version),
         };
         info!(target = %target_dir.display(), ?mode, "local version imported");
-        self.sink.success(done);
+        self.sink.success_msg(done);
         Ok(())
     }
 
@@ -131,38 +122,30 @@ impl SdkManager {
         if target_dir.join(d).is_dir() {
             return;
         }
-        match locate_bin_dir(target_dir, d) {
+        match i18n::with_locale(self.sink.locale(), || locate_bin_dir(target_dir, d)) {
             // 前缀 "bin dir mismatch for `<sdk>`" 与 install Phase 9b 同口径（GUI 解析锚点）
-            Some(rel) => self.sink.warning(format!(
-                "bin dir mismatch for `{}`: '{}' not at version root (found at '{}') — fix: sdkm config set sdk.{}.bin_dir {}",
-                sdk,
+            Some(rel) => {
+                self.sink
+                    .warning_msg(i18n::bin_dir_mismatch_found(sdk.as_str(), d, &rel.display().to_string()))
+            }
+            None => self.sink.warning_msg(i18n::bin_dir_mismatch_missing_import(
+                sdk.as_str(),
                 d,
-                rel.display(),
-                sdk,
-                rel.display()
-            )),
-            None => self.sink.warning(format!(
-                "bin dir mismatch for `{}`: '{}' not found in '{}' — unexpected layout, SDK may be unusable",
-                sdk,
-                d,
-                target_dir.display()
+                &target_dir.display().to_string(),
             )),
         }
     }
 }
 
 /// 版本名校验（会成为 store 目录名）：非空、无路径分隔符、不以 '.' 开头
-fn validate_import_version(version: &str) -> Result<&str> {
+fn validate_import_version(version: &str, locale: Locale) -> Result<&str> {
     let version = version.trim();
     if version.is_empty() {
-        bail!("version name must not be empty");
+        return Err(err(i18n::version_name_empty(), locale));
     }
     if version.contains('/') || version.contains('\\') || version == "." || version == ".." || version.starts_with('.')
     {
-        bail!(
-            "invalid version name `{}`: must not contain path separators or start with '.'",
-            version
-        );
+        return Err(err(i18n::version_name_invalid(version), locale));
     }
     Ok(version)
 }
@@ -174,22 +157,25 @@ struct ImportSource {
 
 /// 源目录检查：存在性 + 目录判定 + 按模式对链接的取舍。
 /// Copy/Move 拒绝链接源（move 链接会搬走激活环境；copy 链接语义含混），Link 接受并解析到真实目标。
-fn inspect_import_source(src_dir: &Path, mode: ImportMode) -> Result<ImportSource> {
-    let meta = fs::symlink_metadata(src_dir)
-        .with_context(|| format!("source directory `{}` is not accessible", src_dir.display()))?;
+fn inspect_import_source(src_dir: &Path, mode: ImportMode, locale: Locale) -> Result<ImportSource> {
+    let meta = lctx(
+        fs::symlink_metadata(src_dir),
+        i18n::import_src_inaccessible(&src_dir.display().to_string()),
+        locale,
+    )?;
     let is_link = meta.file_type().is_symlink();
     if is_link && mode != ImportMode::Link {
-        bail!(
-            "source `{}` is a link/junction; choose the real version directory, or use link mode to reference it",
-            src_dir.display()
-        );
+        return Err(err(i18n::import_src_is_link_mode(&src_dir.display().to_string()), locale));
     }
     // canonicalize 跟随全部链接并解析 `..`：Link 借此登记真实目标（避免链套链），
     // 同时保证源存在且最终是目录（Windows 返回 `\\?\` 前缀，交给 is_within 归一）
-    let canonical = fs::canonicalize(src_dir)
-        .with_context(|| format!("source directory `{}` is not accessible (broken link?)", src_dir.display()))?;
+    let canonical = lctx(
+        fs::canonicalize(src_dir),
+        i18n::import_src_broken(&src_dir.display().to_string()),
+        locale,
+    )?;
     if !canonical.is_dir() {
-        bail!("source `{}` does not resolve to a directory", src_dir.display());
+        return Err(err(i18n::import_src_not_dir_resolved(&src_dir.display().to_string()), locale));
     }
     Ok(ImportSource { canonical })
 }
@@ -197,35 +183,35 @@ fn inspect_import_source(src_dir: &Path, mode: ImportMode) -> Result<ImportSourc
 /// 源与目标的包含性检查（双向）：
 /// - 目标在源内：copy 会自我复制（死循环），move 会把源连同目标一起搬走
 /// - 源在 store 内：不允许把 store 已托管目录再导入/链接一遍
-fn check_import_overlap(source: &Path, target_dir: &Path) -> Result<()> {
+fn check_import_overlap(source: &Path, target_dir: &Path, locale: Locale) -> Result<()> {
     if is_within(target_dir, source) {
-        bail!(
-            "source directory `{}` contains the sdkm store; choose the version directory itself",
-            source.display()
-        );
+        return Err(err(i18n::import_src_contains_store(&source.display().to_string()), locale));
     }
     let store = get_installed_sdks_dir()?;
     let store_canonical = fs::canonicalize(&store).unwrap_or(store);
     if is_within(source, &store_canonical) {
-        bail!(
-            "source `{}` is inside the sdkm store; managed versions cannot be imported again",
-            source.display()
-        );
+        return Err(err(i18n::import_src_in_store(&source.display().to_string()), locale));
     }
     Ok(())
 }
 
 /// Link 模式建链：优先 symlink_dir（与 links/ 同机制）；Windows 无符号链接权限（1314）时
 /// 回退 junction（无需特权，mise 同款做法）。目标槽位此前已校验不存在。
-fn create_import_link(source: &Path, target_dir: &Path) -> Result<()> {
+fn create_import_link(source: &Path, target_dir: &Path, locale: Locale) -> Result<()> {
     if let Some(parent) = target_dir.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create store directory `{}`", parent.display()))?;
+        lctx(
+            fs::create_dir_all(parent),
+            i18n::import_store_dir_create_failed(&parent.display().to_string()),
+            locale,
+        )?;
     }
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(source, target_dir)
-            .with_context(|| format!("failed to link `{}` → `{}`", target_dir.display(), source.display()))?;
+        lctx(
+            std::os::unix::fs::symlink(source, target_dir),
+            i18n::import_link_failed(&target_dir.display().to_string(), &source.display().to_string()),
+            locale,
+        )?;
     }
     #[cfg(windows)]
     {
@@ -233,13 +219,16 @@ fn create_import_link(source: &Path, target_dir: &Path) -> Result<()> {
         match symlink_dir(source, target_dir) {
             Ok(()) => {}
             Err(e) if e.raw_os_error() == Some(1314) => {
-                create_junction(source, target_dir).with_context(|| {
-                    format!("failed to create junction `{}` → `{}`", target_dir.display(), source.display())
+                create_junction(source, target_dir, locale).with_context(|| {
+                    i18n::import_junction_failed(&target_dir.display().to_string(), &source.display().to_string())
+                        .at(locale)
                 })?;
             }
             Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("failed to link `{}` → `{}`", target_dir.display(), source.display()));
+                return Err(e).context(
+                    i18n::import_link_failed(&target_dir.display().to_string(), &source.display().to_string())
+                        .at(locale),
+                );
             }
         }
     }
@@ -249,7 +238,7 @@ fn create_import_link(source: &Path, target_dir: &Path) -> Result<()> {
 /// Windows junction 创建（symlink 权限不足时的回退）。
 /// junction 无需 SeCreateSymbolicLinkPrivilege；仅支持本地绝对路径目标（canonicalize 产物满足）。
 #[cfg(windows)]
-fn create_junction(source: &Path, target_dir: &Path) -> Result<()> {
+fn create_junction(source: &Path, target_dir: &Path, locale: Locale) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -270,11 +259,15 @@ fn create_junction(source: &Path, target_dir: &Path) -> Result<()> {
         format!(r"\??\{}", src)
     };
     if !src.starts_with(r"\\?\") {
-        bail!("junction target must be a local absolute path, got `{}`", source.display());
+        return Err(err(i18n::junction_target_not_local(&source.display().to_string()), locale));
     }
     // 先建普通空目录，再以 GENERIC_WRITE + BACKUP_SEMANTICS|OPEN_REPARSE_POINT 打开：
     // CreateFileW 的 CREATE_NEW 不支持创建目录，目录句柄必须走 OPEN_EXISTING（mise 同款两步法）
-    fs::create_dir(target_dir).with_context(|| format!("failed to create junction slot `{}`", target_dir.display()))?;
+    lctx(
+        fs::create_dir(target_dir),
+        i18n::junction_slot_create_failed(&target_dir.display().to_string()),
+        locale,
+    )?;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const OPEN_EXISTING: u32 = 3;
     let wide: Vec<u16> = target_dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
@@ -294,7 +287,7 @@ fn create_junction(source: &Path, target_dir: &Path) -> Result<()> {
     if handle == INVALID_HANDLE_VALUE {
         let e = std::io::Error::last_os_error();
         let _ = fs::remove_dir(target_dir);
-        return Err(e).context("failed to open junction slot directory");
+        return Err(e).context(i18n::junction_slot_open_failed().at(locale));
     }
 
     // REPARSE_DATA_BUFFER（Mount Point）：头部 16 字节 + Substitute/Print 两个 UTF-16 串。
@@ -357,7 +350,7 @@ fn create_junction(source: &Path, target_dir: &Path) -> Result<()> {
     if let Err(e) = io_result {
         // 失败清理空槽位（此时还未成为 junction，是普通空目录）
         let _ = fs::remove_dir(target_dir);
-        return Err(e).context("DeviceIoControl(FSCTL_SET_REPARSE_POINT) failed");
+        return Err(e).context(i18n::junction_ioctl_failed().at(locale));
     }
     Ok(())
 }
@@ -371,19 +364,27 @@ fn import_dir_staged(
     delete_source: bool,
     pb: &dyn crate::report::ProgressHandle,
 ) -> Result<()> {
+    let locale = i18n::context_locale();
     // 兜底自查：执行段不信任调用端预检查（core 契约）。Move 删源前再验一次安全路径。
     if delete_source {
-        check_move_source_safety(src)?;
+        check_move_source_safety(src, locale)?;
     }
-    let parent = dst.parent().context("import target has no parent directory")?;
-    fs::create_dir_all(parent).with_context(|| format!("failed to create store directory `{}`", parent.display()))?;
+    let parent = lctx(dst.parent(), i18n::import_no_parent(), locale)?;
+    lctx(
+        fs::create_dir_all(parent),
+        i18n::import_store_dir_create_failed(&parent.display().to_string()),
+        locale,
+    )?;
     let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let staging = parent.join(format!(".import-{}-{}-{}", name, std::process::id(), seq));
     // staging 以 '.' 开头：list_local_sdk_versions 会跳过隐藏条目，中断残留不会污染版本列表
     if staging.exists() {
-        fs::remove_dir_all(&staging)
-            .with_context(|| format!("failed to clean stale staging `{}`", staging.display()))?;
+        lctx(
+            fs::remove_dir_all(&staging),
+            i18n::import_staging_clean_failed(&staging.display().to_string()),
+            locale,
+        )?;
     }
 
     let result = (|| -> Result<()> {
@@ -399,38 +400,31 @@ fn import_dir_staged(
             let staged = count_files(&staging)?;
             let source_now = count_files(src)?;
             if staged != source_now {
-                bail!(
-                    "copy verification failed: source has {} files but staging has {}; source kept, nothing imported",
-                    source_now,
-                    staged
-                );
+                return Err(err(i18n::import_copy_verify_failed(source_now, staged), locale));
             }
         }
         // 就位：目标此刻必须仍不存在（并发导入同名版本时后到者失败，不覆盖先到者）
         if fs::symlink_metadata(dst).is_ok() {
-            bail!("target `{}` appeared during import; choose another version name", dst.display());
+            return Err(err(i18n::import_target_appeared(&dst.display().to_string()), locale));
         }
-        fs::rename(&staging, dst)
-            .with_context(|| format!("failed to move imported directory into store slot `{}`", dst.display()))?;
+        lctx(
+            fs::rename(&staging, dst),
+            i18n::import_slot_rename_failed(&dst.display().to_string()),
+            locale,
+        )?;
         Ok(())
     })();
 
     if let Err(e) = result {
         let _ = fs::remove_dir_all(&staging);
-        return Err(e.context(format!(
-            "import failed, nothing imported (source `{}` untouched)",
-            src.display()
-        )));
+        return Err(e.context(i18n::import_failed_untouched(&src.display().to_string()).at(locale)));
     }
 
     if delete_source {
         // 目标已完整就位，删源失败不算导入失败：警告告知残留，用户手动清理
         if let Err(e) = remove_tree_nofollow(src) {
             pb.finish_and_clear();
-            return Err(e.context(format!(
-                "imported to store, but failed to remove source `{}`; the store copy is complete, remove the source manually",
-                src.display()
-            )));
+            return Err(e.context(i18n::import_source_remove_failed(&src.display().to_string()).at(locale)));
         }
     }
     Ok(())
@@ -438,13 +432,10 @@ fn import_dir_staged(
 
 /// Move 模式源路径安全检查：拒绝盘符根（`C:\`、`/`）与 Windows 系统目录及其子树。
 /// 误把整个盘/系统目录选成"版本目录"时，Move 的删源阶段不可挽回，必须硬挡。
-fn check_move_source_safety(source: &Path) -> Result<()> {
+fn check_move_source_safety(source: &Path, locale: Locale) -> Result<()> {
     let stripped = normalize_for_compare(source);
     if stripped.parent().is_none() {
-        bail!(
-            "refusing to move a drive/root directory `{}`; choose the SDK version directory itself",
-            source.display()
-        );
+        return Err(err(i18n::import_refuse_root(&source.display().to_string()), locale));
     }
     #[cfg(windows)]
     {
@@ -453,18 +444,12 @@ fn check_move_source_safety(source: &Path) -> Result<()> {
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         let win_norm = normalize_for_compare(&win_dir);
         if normalize_for_compare(&stripped).starts_with(&win_norm) {
-            bail!(
-                "refusing to move `{}`: it is inside the Windows system directory",
-                source.display()
-            );
+            return Err(err(i18n::import_refuse_windows(&source.display().to_string()), locale));
         }
         let lower = stripped.to_string_lossy().into_owned();
         for marker in [r"\program files\", r"\program files (x86)\"] {
             if lower.contains(marker) {
-                bail!(
-                    "refusing to move `{}`: Program Files installs are system-managed; use copy or link mode instead",
-                    source.display()
-                );
+                return Err(err(i18n::import_refuse_program_files(&source.display().to_string()), locale));
             }
         }
     }
@@ -474,10 +459,7 @@ fn check_move_source_safety(source: &Path) -> Result<()> {
             "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/var", "/opt", "/System", "/Library",
         ] {
             if stripped.starts_with(sys) {
-                bail!(
-                    "refusing to move `{}`: system-managed location; use copy or link mode instead",
-                    source.display()
-                );
+                return Err(err(i18n::import_refuse_system(&source.display().to_string()), locale));
             }
         }
     }
@@ -487,12 +469,15 @@ fn check_move_source_safety(source: &Path) -> Result<()> {
 /// 统计目录下条目总数（普通文件 + 链接各计 1，不跟随链接；
 /// 与 copy_tree_nofollow 产物一一对应：链接重建后仍计 1，Windows 文件链降级为文件也计 1）
 fn count_files(dir: &Path) -> Result<u64> {
+    let locale = i18n::context_locale();
     let mut count = 0u64;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
-        for entry in
-            fs::read_dir(&current).with_context(|| format!("failed to read directory `{}`", current.display()))?
-        {
+        for entry in lctx(
+            fs::read_dir(&current),
+            i18n::import_read_dir_failed(&current.display().to_string()),
+            locale,
+        )? {
             let entry = entry?;
             let ft = entry.file_type()?;
             if ft.is_symlink() {
@@ -512,12 +497,21 @@ fn count_files(dir: &Path) -> Result<u64> {
 /// 递归复制（显式栈迭代，无递归深度限制；不跟随任何链接——软链按链接重建，junction 展开有死循环风险）。
 /// 每复制一个文件推进进度并检查取消；取消返回 Err 由上层清理 staging。
 fn copy_tree_nofollow(src: &Path, dst: &Path, pb: &dyn crate::report::ProgressHandle) -> Result<()> {
-    fs::create_dir_all(dst).with_context(|| format!("failed to create directory `{}`", dst.display()))?;
+    let locale = i18n::context_locale();
+    lctx(
+        fs::create_dir_all(dst),
+        i18n::import_create_dir_failed(&dst.display().to_string()),
+        locale,
+    )?;
     let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
     while let Some((from, to)) = stack.pop() {
-        for entry in fs::read_dir(&from).with_context(|| format!("failed to read directory `{}`", from.display()))? {
+        for entry in lctx(
+            fs::read_dir(&from),
+            i18n::import_read_dir_failed(&from.display().to_string()),
+            locale,
+        )? {
             if pb.is_cancelled() {
-                bail!("import cancelled");
+                return Err(err(i18n::import_cancelled(), locale));
             }
             let entry = entry?;
             let ft = entry.file_type()?;
@@ -526,12 +520,18 @@ fn copy_tree_nofollow(src: &Path, dst: &Path, pb: &dyn crate::report::ProgressHa
             if ft.is_symlink() {
                 recreate_symlink(&src_path, &dst_path)?;
             } else if ft.is_dir() {
-                fs::create_dir_all(&dst_path)
-                    .with_context(|| format!("failed to create directory `{}`", dst_path.display()))?;
+                lctx(
+                    fs::create_dir_all(&dst_path),
+                    i18n::import_create_dir_failed(&dst_path.display().to_string()),
+                    locale,
+                )?;
                 stack.push((src_path, dst_path));
             } else {
-                fs::copy(&src_path, &dst_path)
-                    .with_context(|| format!("failed to copy file: {} → {}", src_path.display(), dst_path.display()))?;
+                lctx(
+                    fs::copy(&src_path, &dst_path),
+                    i18n::import_copy_file_failed(&src_path.display().to_string(), &dst_path.display().to_string()),
+                    locale,
+                )?;
                 pb.inc(1);
             }
         }
@@ -542,12 +542,19 @@ fn copy_tree_nofollow(src: &Path, dst: &Path, pb: &dyn crate::report::ProgressHa
 /// 按原样重建符号链接（读目标原样写入，相对链接保持相对——C 盘 JDK 的 lib 相对链常见）。
 /// Windows 无权限时文件软链降级为复制目标内容；目录软链无法降级（展开有环风险），明确报错。
 fn recreate_symlink(src_path: &Path, dst_path: &Path) -> Result<()> {
-    let link_target =
-        fs::read_link(src_path).with_context(|| format!("failed to read link `{}`", src_path.display()))?;
+    let locale = i18n::context_locale();
+    let link_target = lctx(
+        fs::read_link(src_path),
+        i18n::import_read_link_failed(&src_path.display().to_string()),
+        locale,
+    )?;
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(&link_target, dst_path)
-            .with_context(|| format!("failed to recreate link `{}`", dst_path.display()))?;
+        lctx(
+            std::os::unix::fs::symlink(&link_target, dst_path),
+            i18n::import_recreate_link_failed(&dst_path.display().to_string()),
+            locale,
+        )?;
     }
     #[cfg(windows)]
     {
@@ -561,23 +568,25 @@ fn recreate_symlink(src_path: &Path, dst_path: &Path) -> Result<()> {
         };
         match resolved {
             Ok(real) if real.is_dir() => {
-                symlink_dir(&link_target, dst_path).with_context(|| {
-                    format!(
-                        "failed to recreate directory link `{}` (run as administrator or enable Developer Mode)",
-                        dst_path.display()
-                    )
-                })?;
+                lctx(
+                    symlink_dir(&link_target, dst_path),
+                    i18n::import_recreate_dir_link_failed(&dst_path.display().to_string()),
+                    locale,
+                )?;
             }
             Ok(real) => match symlink_file(&link_target, dst_path) {
                 Ok(()) => {}
                 // 无符号链接权限：文件链降级为复制内容
                 Err(_) => {
-                    fs::copy(&real, dst_path)
-                        .with_context(|| format!("failed to copy link target `{}`", real.display()))?;
+                    lctx(
+                        fs::copy(&real, dst_path),
+                        i18n::import_copy_link_target_failed(&real.display().to_string()),
+                        locale,
+                    )?;
                 }
             },
             Err(e) => {
-                return Err(e).with_context(|| format!("link `{}` points to a missing target", src_path.display()));
+                return Err(e).context(i18n::import_link_missing_target(&src_path.display().to_string()).at(locale));
             }
         }
     }
@@ -587,13 +596,16 @@ fn recreate_symlink(src_path: &Path, dst_path: &Path) -> Result<()> {
 /// 删除目录树（不跟随链接：链接条目只删链接本身）。Move 模式删源用，
 /// 防源里恰有外链时被 std remove_dir_all 的平台差异行为误伤。
 fn remove_tree_nofollow(dir: &Path) -> Result<()> {
+    let locale = i18n::context_locale();
     let mut stack = vec![dir.to_path_buf()];
     let mut dirs_bottom_up: Vec<PathBuf> = Vec::new();
     while let Some(current) = stack.pop() {
         dirs_bottom_up.push(current.clone());
-        for entry in
-            fs::read_dir(&current).with_context(|| format!("failed to read directory `{}`", current.display()))?
-        {
+        for entry in lctx(
+            fs::read_dir(&current),
+            i18n::import_read_dir_failed(&current.display().to_string()),
+            locale,
+        )? {
             let entry = entry?;
             let ft = entry.file_type()?;
             let path = entry.path();
@@ -602,12 +614,20 @@ fn remove_tree_nofollow(dir: &Path) -> Result<()> {
             } else if ft.is_dir() {
                 stack.push(path);
             } else {
-                fs::remove_file(&path).with_context(|| format!("failed to remove file `{}`", path.display()))?;
+                lctx(
+                    fs::remove_file(&path),
+                    i18n::import_remove_file_failed(&path.display().to_string()),
+                    locale,
+                )?;
             }
         }
     }
     for dir_path in dirs_bottom_up.into_iter().rev() {
-        fs::remove_dir(&dir_path).with_context(|| format!("failed to remove directory `{}`", dir_path.display()))?;
+        lctx(
+            fs::remove_dir(&dir_path),
+            i18n::import_remove_dir_failed(&dir_path.display().to_string()),
+            locale,
+        )?;
     }
     Ok(())
 }
@@ -615,9 +635,11 @@ fn remove_tree_nofollow(dir: &Path) -> Result<()> {
 /// 删除单个链接条目（symlink/junction 通用；Windows junction 是带 reparse 的目录，
 /// remove_file 会拒绝，需 remove_dir——只摘链接不触碰目标）
 pub(crate) fn remove_link_entry(path: &Path) -> Result<()> {
-    fs::remove_file(path)
-        .or_else(|_| fs::remove_dir(path))
-        .with_context(|| format!("failed to remove link `{}`", path.display()))
+    lctx(
+        fs::remove_file(path).or_else(|_| fs::remove_dir(path)),
+        i18n::import_remove_link_failed(&path.display().to_string()),
+        i18n::context_locale(),
+    )
 }
 
 /// child 是否位于 parent 之内（含相等）：先归一化路径形态再按组件比较

@@ -13,6 +13,8 @@ use sdkm_util::config_helper::{
 use sdkm_util::sdk::SdkId;
 
 use crate::config::SdkConfig;
+use crate::i18n;
+use crate::report::err;
 use crate::version::ResolvedVersion;
 
 /// 按 SDK 构建下载 URL(模板渲染或使用直链)
@@ -122,7 +124,7 @@ fn parse_os_style(s: &str) -> Result<OsStyle> {
         "default" => Ok(OsStyle::Default),
         "short" => Ok(OsStyle::Short),
         "adoptium" => Ok(OsStyle::Adoptium),
-        _ => anyhow::bail!("Invalid os_style '{}'. Valid values: default, short, adoptium", s),
+        _ => Err(err(i18n::invalid_os_style(s), i18n::context_locale())),
     }
 }
 
@@ -133,6 +135,6 @@ fn parse_arch_style(s: &str) -> Result<ArchStyle> {
         "adoptium" => Ok(ArchStyle::Adoptium),
         "python" => Ok(ArchStyle::Python),
         "go" => Ok(ArchStyle::Go),
-        _ => anyhow::bail!("Invalid arch_style '{}'. Valid values: default, adoptium, python, go", s),
+        _ => Err(err(i18n::invalid_arch_style(s), i18n::context_locale())),
     }
 }

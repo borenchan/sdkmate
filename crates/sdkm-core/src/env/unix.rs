@@ -170,9 +170,11 @@ pub struct UnixEnvOperation {}
 impl UnixEnvOperation {
     /// 当前 shell 的持久化表（unix 下必为 bash/zsh/fish，均有持久化）
     fn current_persistence() -> Result<&'static ProfilePersistence> {
-        detect_shell()
-            .persistence()
-            .context("current shell has no unix profile persistence")
+        crate::report::lctx(
+            detect_shell().persistence(),
+            crate::i18n::env_file_no_persistence(),
+            crate::i18n::context_locale(),
+        )
     }
 
     /// 读环境文件并切出托管块：(块前内容, 块内行, 块后内容)。

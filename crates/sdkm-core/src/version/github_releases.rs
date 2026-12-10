@@ -8,7 +8,9 @@
 //
 // 该引擎无任何 per-SDK 逻辑：接入新工具 = config 加一条 version_url。
 
-use anyhow::{Context, Result};
+use crate::i18n;
+use crate::report::lctx;
+use anyhow::Result;
 use serde::Deserialize;
 
 use super::asset_selector::{AssetCandidate, pick_asset};
@@ -61,8 +63,11 @@ pub struct GitHubAsset {
 ///
 /// `asset_prefix`：资产前缀门（通常取主可执行文件名，如 bun/claude/gh）
 pub fn parse_releases(body: &str, asset_prefix: &str) -> Result<Vec<VersionEntry>> {
-    let releases: Vec<GitHubRelease> =
-        serde_json::from_str(body).context("[GitHub Releases] failed to parse releases JSON")?;
+    let releases: Vec<GitHubRelease> = lctx(
+        serde_json::from_str(body),
+        i18n::github_releases_parse_failed(),
+        i18n::context_locale(),
+    )?;
 
     let mut entries: Vec<VersionEntry> = Vec::new();
     for release in &releases {

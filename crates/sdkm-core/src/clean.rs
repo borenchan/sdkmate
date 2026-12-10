@@ -6,9 +6,11 @@
 //
 // GUI 诊断页「清除缓存数据」与 CLI `sdkm clean` 共用本 API（核心逻辑归一处）。
 
+use crate::i18n;
 use crate::manager::SdkManager;
+use crate::report::lctx;
 use crate::size_cache::dir_size_parallel;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use sdkm_util::consts::{SDKM_CACHE_DIR, SDKM_TMP_DIR};
 use sdkm_util::path::get_sdkm_home;
 use std::fs;
@@ -57,8 +59,12 @@ impl SdkManager {
         if !dir.exists() {
             return Ok(0);
         }
-        self.sink.info(format!("cleaning `{}`...", dir.display()));
-        let entries = fs::read_dir(dir).context(format!("Failed to read `{}`", dir.display()))?;
+        self.sink.info_msg(i18n::cleaning_dir(&dir.display().to_string()));
+        let entries = lctx(
+            fs::read_dir(dir),
+            i18n::clean_read_failed(&dir.display().to_string()),
+            self.sink.locale(),
+        )?;
         let mut freed = 0u64;
         for entry in entries.filter_map(|e| e.ok()) {
             let path = entry.path();
@@ -74,7 +80,7 @@ impl SdkManager {
                 Err(e) => {
                     warn!(path = %path.display(), error = %e, "failed to remove clean target");
                     self.sink
-                        .warning(format!("failed to remove `{}`: {e} (skipped)", path.display()));
+                        .warning_msg(i18n::clean_remove_failed(&path.display().to_string(), &e.to_string()));
                 }
             }
         }

@@ -59,17 +59,14 @@ pub fn inject_shell_hook(sink: &dyn EventSink) -> anyhow::Result<()> {
     let shell = detect_shell();
     match inject_hook_to_profile(shell, sink) {
         Ok(true) => {
-            sink.warning("Restart your shell for project-level hooks to take effect.".to_string());
+            sink.warning_msg(crate::i18n::restart_shell_hint());
         }
         Ok(false) => {
-            sink.info(format!(
-                "Shell hook already injected in your {} profile — nothing to do.",
-                shell.display_name()
-            ));
+            sink.info_msg(crate::i18n::hook_already_injected(shell.display_name()));
         }
         Err(e) => {
-            sink.warning(format!("Failed to inject shell hook: {e}"));
-            sink.detail("Project-level auto switching is optional; `sdkm switch` still works globally.".to_string());
+            sink.warning_msg(crate::i18n::hook_inject_failed(&e.to_string()));
+            sink.detail_msg(crate::i18n::hook_optional_hint());
         }
     }
     Ok(())
@@ -121,7 +118,7 @@ fn inject_into_profile_file(
             if content.contains(legacy) {
                 let upgraded = content.replace(legacy, new_line);
                 fs::write(profile_path, upgraded)?;
-                sink.detail(format!("Hook line upgraded from legacy form: {}", profile_path.display()));
+                sink.detail_msg(crate::i18n::hook_upgraded(&profile_path.display().to_string()));
                 return Ok(true);
             }
         }
@@ -143,7 +140,7 @@ fn inject_into_profile_file(
     new_content.push_str(hook_line);
     new_content.push('\n');
     fs::write(profile_path, new_content)?;
-    sink.detail(format!("Hook injected: {}", profile_path.display()));
+    sink.detail_msg(crate::i18n::hook_injected(&profile_path.display().to_string()));
     Ok(true)
 }
 
@@ -163,7 +160,7 @@ pub fn inject_env_source(sink: &dyn EventSink) -> anyhow::Result<()> {
     let source_line = (shell.syntax().source_env_line)(&env_file_str);
     for profile_path in shell.profile_paths()? {
         if inject_source_into_profile(&profile_path, &source_line, &env_file_str, shell)? {
-            sink.detail(format!("Env file sourced in profile: {}", profile_path.display()));
+            sink.detail_msg(crate::i18n::env_sourced(&profile_path.display().to_string()));
         }
     }
     Ok(())
@@ -188,9 +185,12 @@ pub fn remove_shell_hook(sink: &dyn EventSink) -> anyhow::Result<()> {
     let shell = detect_shell();
     for profile_path in shell.profile_paths().unwrap_or_default() {
         match remove_hook_from_file(&profile_path, shell) {
-            Ok(true) => sink.detail(format!("Hook removed from profile: {}", profile_path.display())),
+            Ok(true) => sink.detail_msg(crate::i18n::hook_removed(&profile_path.display().to_string())),
             Ok(false) => {}
-            Err(e) => sink.warning(format!("failed to clean hook in `{}`: {e}", profile_path.display())),
+            Err(e) => sink.warning_msg(crate::i18n::hook_clean_failed(
+                &profile_path.display().to_string(),
+                &e.to_string(),
+            )),
         }
     }
     Ok(())
