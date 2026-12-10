@@ -6094,7 +6094,7 @@ dependencies = [
 
 [[package]]
 name = "sdkm-cli"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -6110,7 +6110,7 @@ dependencies = [
 
 [[package]]
 name = "sdkm-core"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "flate2",
@@ -6133,7 +6133,7 @@ dependencies = [
 
 [[package]]
 name = "sdkm-gui"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -6153,7 +6153,7 @@ dependencies = [
 
 [[package]]
 name = "sdkm-util"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "chrono",
