@@ -87,6 +87,14 @@ impl SdkManager {
         }
         let version_strings: Vec<String> = versions.iter().map(|v| v.sdk_version.clone()).collect();
         let matched = match_installed_version(sdk, &version_strings, version_input)?;
+        // 断链版本不可 pin（use 与 switch 同门槛）：外部目录已不存在，激活必失败
+        if versions.iter().any(|v| v.sdk_version == matched.full_version && v.is_broken) {
+            bail!(
+                "`{}` version `{}` is a broken link (external directory no longer exists); relink or uninstall it first",
+                sdk,
+                matched.full_version
+            );
+        }
         Ok(ResolvedLocalVersion {
             version: matched.full_version,
             fuzzy_matched: matched.fuzzy_matched,
@@ -116,6 +124,19 @@ impl SdkManager {
         let current_version_sdk = versions.into_iter().find(|v| v.sdk_version == target_version).context(format!(
             "local not found `{sdk}` version `{target_version}`, please check store dir or install the version!"
         ))?;
+
+        // 断链版本（Link 导入的外部目录被移走/删除）不可激活：PATH 会指向不存在的目录
+        if current_version_sdk.is_broken {
+            bail!(
+                "`{sdk}` version `{target_version}` is a broken link (external directory `{}` no longer exists); \
+                 relink it, switch to another version, or uninstall it to remove the reference",
+                current_version_sdk
+                    .link_target
+                    .as_deref()
+                    .unwrap_or(Path::new("(unknown)"))
+                    .display()
+            );
+        }
 
         let symlink_root_dir = self.config.resolved_symlink_dir()?;
         let sdk_symlink_dir = PathBuf::from(symlink_root_dir).join(sdk.to_string());

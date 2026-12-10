@@ -24,6 +24,8 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
     ("icons/hexagon.svg", include_bytes!("../assets/icons/hexagon.svg")),
     ("icons/house.svg", include_bytes!("../assets/icons/house.svg")),
     ("icons/layers.svg", include_bytes!("../assets/icons/layers.svg")),
+    ("icons/link.svg", include_bytes!("../assets/icons/link.svg")),
+    ("icons/link-2-off.svg", include_bytes!("../assets/icons/link-2-off.svg")),
     ("icons/monitor.svg", include_bytes!("../assets/icons/monitor.svg")),
     (
         "icons/mouse-pointer-click.svg",

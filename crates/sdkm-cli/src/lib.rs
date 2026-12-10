@@ -4,6 +4,7 @@ use crate::impls::current::CurrentHandler;
 use crate::impls::doctor::DoctorHandler;
 use crate::impls::env::EnvHandler;
 use crate::impls::hook::HookHandler;
+use crate::impls::import::ImportHandler;
 use crate::impls::init::InitHandler;
 use crate::impls::install::InstallHandler;
 use crate::impls::list::ListHandler;
@@ -46,6 +47,13 @@ pub enum Commands {
 
     #[command(name = "uninstall", visible_aliases = ["rm", "un"], about = "Uninstall an SDK version from local store")]
     Uninstall(UninstallHandler),
+
+    #[command(
+        name = "import",
+        visible_aliases = ["link", "ln"],
+        about = "Import a local SDK version directory (link by default; --copy or --move)"
+    )]
+    Import(ImportHandler),
 
     #[command(name = "list", visible_aliases = ["ls", "l"], about = "List installed or remote SDK versions")]
     List(ListHandler),
@@ -114,6 +122,7 @@ impl Commands {
         match self {
             Commands::Init(_) => "init",
             Commands::Install(_) => "install",
+            Commands::Import(_) => "import",
             Commands::Uninstall(_) => "uninstall",
             Commands::List(_) => "list",
             Commands::Switch(_) => "switch",
@@ -150,6 +159,7 @@ impl Commands {
         let res = match self {
             Commands::Init(handler) => handler.run(),
             Commands::Install(handler) => handler.run(),
+            Commands::Import(handler) => handler.run(),
             Commands::List(handler) => handler.run(),
             Commands::Switch(handler) => handler.run(),
             Commands::Use(handler) => handler.run(),

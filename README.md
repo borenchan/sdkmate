@@ -255,6 +255,7 @@ eval "$(sdkm use --shell java 21)"       # Temporary: this terminal only (highes
 | `sdkm init` | — | Initialize sdkmate | `sdkm init --force` |
 | `sdkm install <SDK> <V>` | `i` | Install a version (fuzzy match, auto-switch) | `sdkm i java 21` |
 | `sdkm uninstall <SDK> <V>` | `rm`, `un` | Uninstall a local SDK version | `sdkm rm node 16` |
+| `sdkm import <SDK> [V] <PATH>` | `link`, `ln` | Import a local version directory (symlink by default, zero-copy; `--copy` / `--move`) | `sdkm link python 310 D:\Python310` |
 | `sdkm list [SDK] [-r]` | `ls`, `l` | List/browse versions (interactive TUI) | `sdkm ls node -r` |
 | `sdkm switch <SDK> <V>` | `s` | Switch to a locally installed version (global) | `sdkm s java 21` |
 | `sdkm use <SDK> <V>` | — | Pin a version for the project / temp session (`--shell`) | `sdkm use java 21` |

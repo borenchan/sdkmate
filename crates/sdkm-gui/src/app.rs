@@ -28,7 +28,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdkm_core::report::CoreEvent;
 use sdkm_core::self_update::SelfUpdateOutcome;
-use sdkm_core::version::ResolvedVersion;
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
@@ -424,7 +423,8 @@ impl GuiApp {
             .map(|r| tray::TraySwitchEntry {
                 sdk: r.name.clone(),
                 current: r.current.clone(),
-                versions: r.versions.clone(),
+                // 断链版本不可切换，不进托盘快速切换菜单
+                versions: r.versions.iter().filter(|v| !v.is_broken).map(|v| v.version.clone()).collect(),
             })
             .collect();
         tray.set_switch_entries(entries);
@@ -670,63 +670,6 @@ impl GuiApp {
         cx.notify();
     }
 
-    /// 模糊版本确认弹窗（窗口居中，统一确认样式）
-    pub fn open_fuzzy_confirm_dialog(
-        &self,
-        name: String,
-        resolved: ResolvedVersion,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let full_version = resolved.full_version.clone();
-        let title = format!("{} {name} → {full_version}", self.lang.sdk.fuzzy_confirm_title);
-        let desc = self.lang.sdk.fuzzy_confirm_desc;
-        let ok_text = self.lang.common.btn_ok;
-        let cancel_text = self.lang.common.btn_cancel;
-        let view = cx.entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            alert
-                .title(title.clone())
-                .description(desc)
-                .confirm()
-                .ok_text(ok_text)
-                .cancel_text(cancel_text)
-                .on_ok({
-                    let view = view.clone();
-                    let name = name.clone();
-                    let resolved = resolved.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |app, cx| {
-                            app.dispatch(
-                                TaskId::SdkInstallExec {
-                                    name: name.clone(),
-                                    resolved: resolved.clone(),
-                                },
-                                cx,
-                            );
-                        });
-                        // 进度弹窗延后到确认框退出后：on_ok 里直接开会被确认框的延迟关闭连带关掉
-                        let deferred = view.clone();
-                        let d_name = name.clone();
-                        let d_version = resolved.full_version.clone();
-                        window.defer(cx, move |window, cx| {
-                            deferred.update(cx, |app, cx| {
-                                // 瞬时操作可能已完成：已完成不再弹窗
-                                if !app.sdk_page.busy {
-                                    return;
-                                }
-                                // 标题带上具体 SDK 和解析后的版本号
-                                let title = format!("{} {d_name} {d_version}", app.lang.sdk.install_running);
-                                let processing = app.lang.sdk.processing;
-                                app.open_progress_dialog(title, processing, window, cx);
-                            });
-                        });
-                        true
-                    }
-                })
-        });
-    }
-
     /// 进度弹窗（安装/更新/卸载/导入等长任务；内容实时读 app.progress，Done/Failed 时关闭）
     ///
     /// `title` 为弹窗标题（各操作传入，如"正在卸载 java 21.0.5"）；
@@ -767,6 +710,7 @@ impl GuiApp {
                     | Some(sdkm_core::report::ProgressKind::ExtractTarXz) => t.sdk.progress_extract,
                     Some(sdkm_core::report::ProgressKind::Resolve) => t.sdk.progress_resolve,
                     Some(sdkm_core::report::ProgressKind::Verify) => t.sdk.progress_verify,
+                    Some(sdkm_core::report::ProgressKind::Import) => t.sdk.progress_import,
                     Some(sdkm_core::report::ProgressKind::SelfUpdateDownload) => t.sdk.progress_self_update_download,
                     Some(sdkm_core::report::ProgressKind::SelfUpdateExtract) => t.sdk.progress_self_extract,
                     None => default_phase,
@@ -889,8 +833,7 @@ impl GuiApp {
 
     /// 派发操作类任务（SDK 页切换/卸载/安装），置忙碌态
     ///
-    /// 网络解析（Resolve）只置 `resolving`（不禁用其他操作）；真正写入（切换/卸载/安装）
-    /// 才置 `busy`。安装 Exec 支持关闭进度弹窗取消。
+    /// 写入类操作（切换/卸载/安装/导入）置 `busy`。安装 Exec 支持关闭进度弹窗取消。
     pub fn dispatch(&mut self, id: TaskId, cx: &mut Context<Self>) {
         if let TaskId::SdkRemoteList { ref name } = id {
             self.last_remote = Some(name.clone());
@@ -901,11 +844,6 @@ impl GuiApp {
                 self.install_cancel = Some(cancel.clone());
                 self.install_abort = Some(crate::data::spawn_task_with_cancel(self.tx.clone(), id, cancel));
                 self.set_op_busy(true);
-                self.sdk_page.resolving = false;
-            }
-            TaskId::SdkInstallResolve { .. } => {
-                self.sdk_page.resolving = true;
-                spawn_task(self.tx.clone(), id);
             }
             TaskId::SdkSwitch { .. } | TaskId::SdkUninstall { .. } | TaskId::SdkImportLocal { .. } => {
                 self.set_op_busy(true);
@@ -931,7 +869,7 @@ impl GuiApp {
             self.tray_switch_pending = false;
         }
         // 只读/打开类任务不持有忙碌态：不能因为它们的 Done/Failed 去重置
-        // resolving/busy 或关闭正在进行的进度弹窗（否则可发起第二次并发安装）
+        // busy 或关闭正在进行的进度弹窗（否则可发起第二次并发安装）
         if matches!(
             id,
             TaskId::OpenFile { .. }
@@ -946,7 +884,6 @@ impl GuiApp {
         // 安装完成/取消：先清取消标志，再关弹窗（避免 on_close 误判为用户取消）
         self.install_cancel = None;
         self.install_abort = None;
-        self.sdk_page.resolving = false;
         self.sdk_page.import_picking = false;
         self.close_progress_dialog(window, cx);
         self.set_op_busy(false);
@@ -1198,22 +1135,6 @@ impl GuiApp {
                     .map(|it| it.name.clone());
                 if current.as_deref() == Some(name.as_str()) {
                     self.sdk_page.apply_remote(result, window, cx);
-                }
-            }
-            // 安装解析完成：模糊输入先确认，精确直接执行（解析结果原样透传，不再二次解析）
-            GuiEvent::Task {
-                outcome: TaskOutcome::ResolvedForInstall { name, resolved },
-                ..
-            } => {
-                self.sdk_page.resolving = false;
-                if resolved.fuzzy_matched {
-                    self.open_fuzzy_confirm_dialog(name, resolved, window, cx);
-                } else {
-                    // 标题带上具体 SDK 和版本号
-                    let title = format!("{} {name} {}", self.lang.sdk.install_running, resolved.full_version);
-                    let processing = self.lang.sdk.processing;
-                    self.open_progress_dialog(title, processing, window, cx);
-                    self.dispatch(TaskId::SdkInstallExec { name, resolved }, cx);
                 }
             }
             GuiEvent::Task {

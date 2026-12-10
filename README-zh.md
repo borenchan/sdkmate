@@ -255,6 +255,7 @@ eval "$(sdkm use --shell java 21)"       # 临时：仅当前终端（优先级�
 | `sdkm init` | — | 初始化 sdkm | `sdkm init --force` |
 | `sdkm install <SDK> <V>` | `i` | 安装 SDK 版本（模糊匹配，自动切换） | `sdkm i java 21` |
 | `sdkm uninstall <SDK> <V>` | `rm`, `un` | 卸载本地 SDK 版本 | `sdkm rm node 16` |
+| `sdkm import <SDK> [V] <PATH>` | `link`, `ln` | 导入本地版本目录（默认零拷贝软链，卸载只删链接；`--copy` / `--move`） | `sdkm link python 310 D:\Python310` |
 | `sdkm list [SDK] [-r]` | `ls`, `l` | 列出/浏览 SDK 版本（含交互式 TUI） | `sdkm ls node -r` |
 | `sdkm switch <SDK> <V>` | `s` | 切换 SDK 版本（全局） | `sdkm s java 21` |
 | `sdkm use <SDK> <V>` | — | 项目级 / 临时级（`--shell`）固定版本 | `sdkm use java 21` |

@@ -68,6 +68,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 winreg  = {version = "0.56"}
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_UI_WindowsAndMessaging"
 ]}
 # Windows COM 接口（GUI 现代目录选择器 IFileOpenDialog；gpui 传递依赖中已是同版本）

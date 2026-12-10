@@ -54,7 +54,17 @@ sdkm current               # 查看当前生效版本及其来源
 
 ## 把已有 SDK 交给 sdkm 托管
 
-sdkm 不强制从远程安装。你可以把已经装好的 SDK 直接放进 `store/` 目录，sdkm 会自动发现并纳入管理：
+sdkm 不强制从远程安装。推荐用 `import`（别名 `link` / `ln`）把已有安装纳入管理：
+
+```bash
+sdkm link python 310 D:\tools\Python310      # 零拷贝软链引用（默认方式，原环境不动）
+sdkm import java D:\tools\jdk-21 --copy      # 复制一份交给 sdkm 统一托管，源保留
+sdkm import node D:\tools\node-v22 --move    # 移入托管并删除源（先确认）
+```
+
+链接版本照常切换/注入 PATH，卸载只删链接不影响原环境——适合 Redis、MySQL 等已装好的服务（详见 [commands.md · sdkm import](./commands.md#sdkm-import)）。
+
+也可以把版本目录直接放进 `store/`，sdkm 会自动发现：
 
 ```
 <sdkm所在目录>/store/java/21/      # JDK 21
@@ -62,7 +72,7 @@ sdkm 不强制从远程安装。你可以把已经装好的 SDK 直接放进 `st
 <sdkm所在目录>/store/python/3.12/  # Python 3.12
 ```
 
-放进目录后 `sdkm list java` 即可看到，`sdkm switch java 21` 即可切换。**无需手动配置环境变量、无需重启终端**——切换后通过符号链接 + PATH 注入实时生效。
+无论哪种方式，`sdkm list java` 即可看到，`sdkm switch java 21` 即可切换。**无需手动配置环境变量、无需重启终端**——切换后通过符号链接 + PATH 注入实时生效。
 
 ## 项目级版本管理
 

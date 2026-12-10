@@ -34,15 +34,14 @@ pub enum TaskId {
     SdkSwitch { name: String, version: String },
     /// SDK 管理页：卸载版本
     SdkUninstall { name: String, version: String },
-    /// SDK 管理页：安装版本（先解析）
-    SdkInstallResolve { name: String, version: String },
     /// SDK 管理页：执行安装（已带完整解析元数据，不再二次解析）
     SdkInstallExec { name: String, resolved: ResolvedVersion },
-    /// SDK 管理页：导入本地版本目录（移动进 store 托管）
+    /// SDK 管理页：导入本地版本目录（复制/移动/链接三种方式，mode 由确认弹窗选择）
     SdkImportLocal {
         name: String,
         version: String,
         src_dir: String,
+        mode: sdkm_core::import::ImportMode,
     },
     /// 选择要导入的本地版本目录（系统目录选择弹窗）
     PickImportDir { title: String },
@@ -135,8 +134,6 @@ pub enum TaskOutcome {
     SdkSize(Result<(String, u64), String>),
     /// 远程版本列表
     RemoteList { result: Result<Vec<RemoteItem>, String> },
-    /// 安装解析结果（fuzzy=true 需 UI 确认后再执行安装）
-    ResolvedForInstall { name: String, resolved: ResolvedVersion },
     /// 操作类任务完成且成功（失败走 Failed；错误文案由 Core Error 事件展示）
     Done,
     /// 操作类任务失败（错误已由 Core Error 事件提示；UI 只做解除忙碌 + 刷新）
@@ -240,8 +237,18 @@ pub struct SdkListItem {
     pub can_install: bool,
     /// 种子表内置（含引擎型内置）；不在种子表的才是用户自定义
     pub is_builtin: bool,
-    /// 本地已安装版本列表（未安装为空）
-    pub versions: Vec<String>,
+    /// 本地已安装版本列表（未安装为空；含 Link 导入与断链版本）
+    pub versions: Vec<LocalVersionItem>,
+}
+
+/// 本地版本条目（GUI 展示结构：Link 导入版本带目标路径与断链状态）
+#[derive(Debug, Clone)]
+pub struct LocalVersionItem {
+    pub version: String,
+    /// Link 导入：外部目录绝对路径；None = store 内真实目录
+    pub link_target: Option<String>,
+    /// Link 目标已不存在（卸载只删链接，不可切换）
+    pub is_broken: bool,
 }
 
 /// 远程版本条目（GUI 展示结构）
@@ -325,7 +332,6 @@ async fn build_outcome(
             match id {
                 TaskId::SdkSwitch { .. }
                 | TaskId::SdkUninstall { .. }
-                | TaskId::SdkInstallResolve { .. }
                 | TaskId::SdkInstallExec { .. }
                 | TaskId::SdkImportLocal { .. }
                 | TaskId::ConfigAddSdk { .. }
@@ -469,12 +475,17 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
                 .map_err(|e| anyhow::anyhow!("{e}"))??;
             Ok(TaskOutcome::Done)
         }
-        TaskId::SdkImportLocal { name, version, src_dir } => {
+        TaskId::SdkImportLocal {
+            name,
+            version,
+            src_dir,
+            mode,
+        } => {
             let sdk = parse_sdk(&name)?;
-            // 目录移动（跨盘时是 copy+delete）是本地重段，走阻塞线程池
-            spawn_blocking(move || manager.import_local_version(&sdk, Path::new(&src_dir), &version))
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))??;
+            // 复制/移动的长阻塞段在 core 内经 run_blocking 调度；Link 毫秒级
+            manager
+                .import_local_version_async(&sdk, Path::new(&src_dir), &version, mode)
+                .await?;
             Ok(TaskOutcome::Done)
         }
         TaskId::ConfigAddSdk {
@@ -750,11 +761,6 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
             manager.config.set_sdk_sources(&updates, sink.as_ref())?;
             Ok(TaskOutcome::Done)
         }
-        TaskId::SdkInstallResolve { name, version } => {
-            let sdk = parse_sdk(&name)?;
-            let resolved = manager.resolve_install_version_async(&sdk, &version).await?;
-            Ok(TaskOutcome::ResolvedForInstall { name, resolved })
-        }
         TaskId::SdkInstallExec { name, resolved } => {
             let sdk = parse_sdk(&name)?;
             // 元数据来自列表或一次解析结果，直接安装（CLI 语义：默认切换全局版本）
@@ -897,7 +903,11 @@ fn collect_sdk_rows(manager: &SdkManager) -> anyhow::Result<Vec<SdkListItem>> {
             manager
                 .list_local_sdk_versions(&it.sdk)?
                 .into_iter()
-                .map(|v| v.sdk_version)
+                .map(|v| LocalVersionItem {
+                    version: v.sdk_version,
+                    link_target: v.link_target.map(|p| p.to_string_lossy().into_owned()),
+                    is_broken: v.is_broken,
+                })
                 .collect()
         } else {
             Vec::new()

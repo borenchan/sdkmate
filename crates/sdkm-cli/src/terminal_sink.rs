@@ -149,6 +149,15 @@ fn build_progress(kind: ProgressKind, title: String) -> ProgressBar {
             pb.enable_steady_tick(Duration::from_millis(100));
             pb
         }
+        ProgressKind::Import => {
+            // 本地导入（复制/移动）：按文件计数，总量预扫描后 set_length；扫描期 no_length 防假 100%
+            let pb = ProgressBar::no_length();
+            let template = "📂 {msg}\n    {bar:30.▓▒░.cyan/yellow} {percent:>3}%  {pos}/{len} files ⏱{eta:>5}";
+            pb.set_style(ProgressStyle::with_template(template).unwrap().progress_chars("▓▒░"));
+            pb.set_message(title);
+            pb.enable_steady_tick(Duration::from_millis(500));
+            pb
+        }
         ProgressKind::SelfUpdateExtract => {
             // 自更新解压 spinner（原 self_update::spinner_progress，无前缀两空格缩进）
             let pb = ProgressBar::new_spinner();

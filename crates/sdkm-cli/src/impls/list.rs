@@ -323,12 +323,19 @@ impl ListHandler {
         let mut i = 1;
         let prefix = " ".repeat(UnicodeWidthStr::width(STATUS_ACTIVE));
         versions.iter().for_each(|v| {
-            info!(
-                "{} {:>2}. {}",
-                if v.is_active { STATUS_ACTIVE } else { &prefix },
-                i,
-                v.sdk_version
-            );
+            let mark = if v.is_active { STATUS_ACTIVE } else { prefix.as_str() };
+            // Link 导入版本标注目标路径；断链整行警告色（不可切换，卸载只删链接）
+            match (&v.link_target, v.is_broken) {
+                (Some(target), true) => {
+                    warning!("{} {:>2}. {}  (broken link → {})", mark, i, v.sdk_version, target.display());
+                }
+                (Some(target), false) => {
+                    info!("{} {:>2}. {}  (linked → {})", mark, i, v.sdk_version, target.display());
+                }
+                _ => {
+                    info!("{} {:>2}. {}", mark, i, v.sdk_version);
+                }
+            }
             i += 1;
         });
         Ok(())

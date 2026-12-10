@@ -29,6 +29,8 @@ pub struct ResolvedUninstall {
     pub is_active: bool,
     /// active 时：卸载后将切换到的其他已装版本（第一个，非"最新"）
     pub other_version: Option<String>,
+    /// Link 导入版本：卸载只删 store 内链接，外部目录不动（调用端确认文案据此区分）
+    pub link_target: Option<PathBuf>,
 }
 
 impl SdkManager {
@@ -53,11 +55,11 @@ impl SdkManager {
         let is_active = target_item.is_active;
 
         // active 时是否有其他已装版本（取第一个，不做"最新"计算——提示告知具体版本号，
-        // 用户不满意可取消后手动 switch）
+        // 用户不满意可取消后手动 switch；断链版本不可作为切换目标，跳过）
         let other_version: Option<String> = if is_active {
             versions
                 .iter()
-                .find(|v| v.sdk_version != target_version)
+                .find(|v| v.sdk_version != target_version && !v.is_broken)
                 .map(|v| v.sdk_version.clone())
         } else {
             None
@@ -68,6 +70,7 @@ impl SdkManager {
             fuzzy_matched: matched.fuzzy_matched,
             is_active,
             other_version,
+            link_target: target_item.link_target.clone(),
         })
     }
 
@@ -104,7 +107,7 @@ impl SdkManager {
         let other_version: Option<String> = if is_active {
             versions
                 .iter()
-                .find(|v| v.sdk_version != target_version)
+                .find(|v| v.sdk_version != target_version && !v.is_broken)
                 .map(|v| v.sdk_version.clone())
         } else {
             None
@@ -140,6 +143,9 @@ impl SdkManager {
             }
         }
 
+        // Link 版本卸载语义 = 只删链接：成功文案区分，不宣称删除了安装
+        let is_link = target_item.link_target.is_some();
+
         // 删除目标版本目录（失败不中断：环境已清理/switch 已完成，残留目录仅占磁盘，告知用户手动处理）
         let removed = self.remove_version_dir(&target_sdk_dir)?;
         debug!(removed, "version directory cleanup finished");
@@ -147,7 +153,10 @@ impl SdkManager {
         // 清理空的 store/<sdk> 目录
         self.cleanup_empty_sdk_store_dir(sdk)?;
 
-        if removed {
+        if removed && is_link {
+            self.sink
+                .success(format!("unlinked `{sdk}` version `{target_version}` (external install kept)"));
+        } else if removed {
             self.sink
                 .success(format!("uninstall `{sdk}` version `{target_version}` success!"));
         } else {
@@ -239,9 +248,27 @@ impl SdkManager {
         Ok(())
     }
 
-    /// 删除指定版本目录（不存在视为已删；删失败重试后仍失败则 warning 告知手动处理，返 false 不中断）
+    /// 删除指定版本目录（不存在视为已删；删失败重试后仍失败则 warning 告知手动处理，返 false 不中断）。
+    /// Link 导入版本只摘链接（含断链），绝不触碰外部源目录——symlink_metadata 判定不跟随。
     fn remove_version_dir(&self, dir: &Path) -> Result<bool> {
-        if !dir.exists() {
+        let meta = match fs::symlink_metadata(dir) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e).with_context(|| format!("failed to inspect `{}`", dir.display())),
+        };
+        if meta.file_type().is_symlink() {
+            self.sink
+                .info(format!("removing version link: {} (external install is kept)", dir.display()));
+            return match crate::import::remove_link_entry(dir) {
+                Ok(()) => Ok(true),
+                Err(e) => {
+                    self.sink.warning(format!("failed to remove link `{}`: {e}", dir.display()));
+                    self.sink.detail(format!("please remove it manually: {}", dir.display()));
+                    Ok(false)
+                }
+            };
+        }
+        if !meta.is_dir() {
             return Ok(true);
         }
         self.sink.info(format!("removing version directory: {}", dir.display()));

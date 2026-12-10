@@ -4,6 +4,7 @@ pub mod current;
 pub mod doctor;
 pub mod env;
 pub mod hook;
+pub mod import;
 pub mod init;
 pub mod install;
 pub mod list;

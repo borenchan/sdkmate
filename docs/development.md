@@ -84,6 +84,7 @@ sdkm-util  ←  sdkm-core  ←  sdkm-cli
 | `sdkm init` | — | cli/InitHandler |
 | `sdkm install <SDK> <VERSION>` | `i` | cli/InstallHandler |
 | `sdkm uninstall <SDK> <VERSION>` | `rm`, `un` | cli/UninstallHandler |
+| `sdkm import <SDK> [VERSION] <PATH> [--copy\|--move]` | `link`, `ln` | cli/ImportHandler |
 | `sdkm list [SDK] [--remote] [--limit N]` | `ls`, `l` | cli/ListHandler |
 | `sdkm switch <SDK> <VERSION>` | `s` | cli/SwitchHandler |
 | `sdkm use <SDK> <VERSION> [--shell]` | — | cli/UseHandler |

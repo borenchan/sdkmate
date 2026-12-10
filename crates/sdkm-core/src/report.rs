@@ -47,6 +47,8 @@ pub enum ProgressKind {
     Resolve,
     /// 安装校验 / 目录归位（时长不确定）
     Verify,
+    /// 导入本地版本（复制/移动目录，按文件计数推进，总数预先扫描得出）
+    Import,
     /// sdkm 自身更新解压（时长不确定）
     SelfUpdateExtract,
 }

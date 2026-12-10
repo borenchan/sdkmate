@@ -71,7 +71,10 @@ impl ProjectsState {
         let mut opts = vec![none_label.to_string()];
         if let Some(row) = row {
             for v in &row.versions {
-                opts.push(v.clone());
+                // 断链版本不可 pin，不进下拉
+                if !v.is_broken {
+                    opts.push(v.version.clone());
+                }
             }
         }
         if let Some(p) = pin
