@@ -1,0 +1,55 @@
+name: Issue fixed notice
+
+# issue 被 commit/PR 自动关闭时（timeline closed 事件带 commit_id），sdkmate-bot @ 作者告知。
+# 手动关闭（无 commit_id）与 not_planned 不发评论；措辞按 label 区分 bug/功能。
+on:
+  issues:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  notice:
+    if: >-
+      github.event.issue.state_reason == 'completed' &&
+      github.event.issue.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@v2
+        id: token
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - name: Notice author
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+          LABELS: ${{ join(github.event.issue.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          # 最后一个带 commit_id 的 closed 事件；没有 = 手动关闭，静默跳过
+          commit=$(gh api "repos/${REPO}/issues/${ISSUE}/timeline" --paginate --slurp \
+            --jq '[.[][] | select(.event=="closed" and .commit_id != null)] | last | .commit_id // empty')
+          if [ -z "$commit" ]; then
+            echo "closed manually, skip"
+            exit 0
+          fi
+          short=${commit:0:7}
+          case ",${LABELS}," in
+            *,bug,*) phrase="这个问题已修复" ;;
+            *,enhancement,*|*,功能建议,*|*,新功能,*) phrase="这个需求已支持" ;;
+            *) phrase="这个问题已处理" ;;
+          esac
+          {
+            printf '@%s 你好，%s（[%s](https://github.com/%s/commit/%s)），将随下个版本发布。\n' \
+              "$AUTHOR" "$phrase" "$short" "$REPO" "$commit"
+            echo
+            echo 'issue 先行关闭。若更新后仍遇到问题，欢迎重新打开本 issue 继续沟通，或新开 issue 补充信息。感谢反馈！'
+            echo
+            echo '本消息为自动回复。'
+          } > /tmp/notice.md
+          gh api "repos/${REPO}/issues/${ISSUE}/comments" -F body=@/tmp/notice.md >/dev/null
+          echo "noticed ${ISSUE} (${short})"
