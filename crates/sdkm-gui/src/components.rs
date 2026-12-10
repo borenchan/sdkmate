@@ -98,7 +98,7 @@ pub fn stat_card(
 }
 
 /// SDK 视觉映射：（Lucide 图标，底色，前景色）——品牌色浅深两套，结构留后续换真 logo SVG
-pub fn sdk_visual(name: &str, dark: bool) -> (IconName, Hsla, Hsla) {
+fn sdk_visual(name: &str, dark: bool) -> (IconName, Hsla, Hsla) {
     match (name, dark) {
         // 浅色：品牌浅底 + 品牌深色
         ("java", false) => (IconName::Coffee, rgb(0xfef3e2).into(), rgb(0xe76f00).into()),
@@ -125,16 +125,57 @@ pub fn sdk_visual(name: &str, dark: bool) -> (IconName, Hsla, Hsla) {
     }
 }
 
+/// 无专属图标的 SDK：名字散列取稳定色相 + 首字母（同名同色，浅深两套）
+fn sdk_letter_visual(name: &str, dark: bool) -> (char, Hsla, Hsla) {
+    let hash = name
+        .bytes()
+        .fold(0u32, |acc, byte| acc.wrapping_mul(31).wrapping_add(u32::from(byte)));
+    let hue = (hash % 360) as f32 / 360.0;
+    let letter = name.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or('?');
+    if dark {
+        (letter, hsla(hue, 0.55, 0.6, 0.18), hsla(hue, 0.65, 0.72, 1.0))
+    } else {
+        (letter, hsla(hue, 0.7, 0.94, 1.0), hsla(hue, 0.65, 0.4, 1.0))
+    }
+}
+
 /// SDK 图标（圆角彩色底 + 线性图标），列表/详情/表格统一走这里
 pub fn sdk_icon(name: &str, size: f32, cx: &App) -> impl IntoElement {
-    let (icon, bg, fg) = sdk_visual(name, crate::theme::is_dark(cx));
+    let dark = crate::theme::is_dark(cx);
+    // 有专属品牌图标的走图标；其余（含全部无 logo 的内置种子与自定义）用稳定配色首字母
+    let branded = matches!(
+        name,
+        "java" | "node" | "python" | "go" | "maven" | "gradle" | "tomcat" | "docker" | "git"
+    );
+    let (bg, fg) = if branded {
+        let (_, bg, fg) = sdk_visual(name, dark);
+        (bg, fg)
+    } else {
+        let (_, bg, fg) = sdk_letter_visual(name, dark);
+        (bg, fg)
+    };
     h_flex()
         .size(px(size))
         .rounded(px(size / 4.))
         .flex_shrink_0()
         .justify_center()
+        .items_center()
         .bg(bg)
-        .child(Icon::new(icon).with_size(px(size * 0.55)).text_color(fg))
+        .map(|el| {
+            if branded {
+                let (icon, _, _) = sdk_visual(name, dark);
+                el.child(Icon::new(icon).with_size(px(size * 0.55)).text_color(fg))
+            } else {
+                let (letter, _, _) = sdk_letter_visual(name, dark);
+                el.child(
+                    div()
+                        .text_size(px(size * 0.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(fg)
+                        .child(letter.to_string()),
+                )
+            }
+        })
 }
 
 /// 状态 pill（半圆角标签：底色+前景色随主题 token，"已激活/正常"等复用）

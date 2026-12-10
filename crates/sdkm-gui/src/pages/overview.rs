@@ -252,7 +252,10 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
 
     // ── 右侧栏 ──
     let side_col = v_flex()
-        .w(px(340.))
+        // 右侧栏随窗口宽度弹性伸缩（比例 + 上下限）
+        .w(gpui::DefiniteLength::Fraction(0.26))
+        .min_w(px(320.))
+        .max_w(px(460.))
         .flex_shrink_0()
         .gap_4()
         .child(quick_actions(app, cx))

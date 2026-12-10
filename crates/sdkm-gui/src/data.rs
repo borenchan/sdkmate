@@ -297,7 +297,10 @@ fn spawn_task_inner(
     id: TaskId,
     cancel: Option<Arc<AtomicBool>>,
 ) -> tokio::task::JoinHandle<()> {
-    let sink: Arc<dyn sdkm_core::report::EventSink> = Arc::new(GuiSink::with_cancel(tx.clone(), cancel.clone()));
+    // 语言在派发时快照（UI 线程读 prefs）：任务执行期间切换语言不影响已派发任务的文案
+    let locale = crate::prefs::lang().core_locale();
+    let sink: Arc<dyn sdkm_core::report::EventSink> =
+        Arc::new(GuiSink::with_cancel(tx.clone(), cancel.clone(), locale));
     runtime().spawn(async move {
         let outcome = build_outcome(&sink, &tx, &id, cancel.as_deref()).await;
         if let Some(outcome) = outcome {
@@ -381,22 +384,24 @@ async fn build_outcome(
 
 /// 任务执行体：构造 Manager 并调用 core（网络段 async 直调；本地重段走阻塞线程池）
 async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &TaskId) -> anyhow::Result<TaskOutcome> {
+    let locale = sink.locale();
     // 初始化/修复不能先构造 SdkManager：首次初始化时 config.toml 还不存在，
     // SdkManager::new 会直接报“Failed to read sdkm config”。这里先行分流。
     if matches!(id, TaskId::InitRun | TaskId::Reinit) {
         let force = matches!(id, TaskId::Reinit);
-        let result = SdkManager::init_sdkm(sink.clone(), force)
+        // init 内部有无 sink 的自由函数（check_init_env/config 写盘），需语言上下文
+        let result = sdkm_core::i18n::with_locale(locale, || SdkManager::init_sdkm(sink.clone(), force))
             .map(|_| ())
             .map_err(|e| format!("{e:#}"));
         return Ok(TaskOutcome::InitResult(result));
     }
 
-    let mut manager = SdkManager::new(sink.clone())?;
+    let mut manager = sdkm_core::i18n::with_locale(locale, || SdkManager::new(sink.clone()))?;
     match id.clone() {
         // ── 概览数据包 ──
         TaskId::OverviewRefresh => {
             // 全盘体积扫描（jwalk）是本地重段，放阻塞线程池避免占用 runtime worker
-            let data = spawn_blocking(move || overview_data(&manager))
+            let data = spawn_blocking(move || sdkm_core::i18n::with_locale(locale, || overview_data(&manager)))
                 .await
                 .map_err(|e| format!("{e}"))
                 .and_then(|r| r.map_err(|e| format!("{e:#}")));
@@ -405,15 +410,17 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
         TaskId::SdkPageRefresh { selected } => {
             // SDK 页只刷新行数据与当前选中 SDK 的体积，不做全量占用扫描
             let data = spawn_blocking(move || {
-                let rows = collect_sdk_rows(&manager)?;
-                let selected_size = match selected {
-                    Some(name) if rows.iter().any(|r| r.name == name && r.installed) => {
-                        let size = sdk_size(&name)?;
-                        Some((name, size))
-                    }
-                    _ => None,
-                };
-                Ok::<_, anyhow::Error>((rows, selected_size))
+                sdkm_core::i18n::with_locale(locale, || {
+                    let rows = collect_sdk_rows(&manager)?;
+                    let selected_size = match selected {
+                        Some(name) if rows.iter().any(|r| r.name == name && r.installed) => {
+                            let size = sdk_size(&name)?;
+                            Some((name, size))
+                        }
+                        _ => None,
+                    };
+                    Ok::<_, anyhow::Error>((rows, selected_size))
+                })
             })
             .await
             .map_err(|e| format!("{e}"))
@@ -431,7 +438,7 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
         // ── SDK 列表（与概览页共用数据源）──
         TaskId::SdkListRefresh => {
             // store 目录逐版本枚举走阻塞线程池，避免占用 runtime worker
-            let list = spawn_blocking(move || collect_sdk_rows(&manager))
+            let list = spawn_blocking(move || sdkm_core::i18n::with_locale(locale, || collect_sdk_rows(&manager)))
                 .await
                 .map_err(|e| format!("{e}"))
                 .and_then(|r| r.map_err(|e| format!("{e:#}")));
@@ -464,13 +471,13 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
         // ── 操作类：core 执行，成败经事件；完成回 Done ──
         TaskId::SdkSwitch { name, version } => {
             let sdk = parse_sdk(&name)?;
-            manager.switch_sdk_to_version(&sdk, &version)?;
+            sdkm_core::i18n::with_locale(locale, || manager.switch_sdk_to_version(&sdk, &version))?;
             Ok(TaskOutcome::Done)
         }
         TaskId::SdkUninstall { name, version } => {
             let sdk = parse_sdk(&name)?;
             // 删除版本目录（秒级磁盘操作）走阻塞线程池
-            spawn_blocking(move || manager.uninstall_sdk(&sdk, &version))
+            spawn_blocking(move || sdkm_core::i18n::with_locale(locale, || manager.uninstall_sdk(&sdk, &version)))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))??;
             Ok(TaskOutcome::Done)
@@ -508,30 +515,34 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
                 arch_style: None,
                 add_to_path: None,
             };
-            manager.config.add_sdk(sdk_conf, sink.as_ref())?;
+            sdkm_core::i18n::with_locale(locale, || manager.config.add_sdk(sdk_conf, sink.as_ref()))?;
             Ok(TaskOutcome::Done)
         }
         TaskId::ConfigRemoveSdk { name } => {
-            manager.config.remove_sdk(&name, sink.as_ref())?;
+            sdkm_core::i18n::with_locale(locale, || manager.config.remove_sdk(&name, sink.as_ref()))?;
             Ok(TaskOutcome::Done)
         }
         // ── 恢复内置默认（与 `sdkm config reset` 同语义，core 直接提供）──
         TaskId::ConfigResetNetwork => {
-            manager
-                .config
-                .reset_value(&sdkm_core::config::ResetTarget::Network, sink.as_ref())?;
+            sdkm_core::i18n::with_locale(locale, || {
+                manager
+                    .config
+                    .reset_value(&sdkm_core::config::ResetTarget::Network, sink.as_ref())
+            })?;
             Ok(TaskOutcome::Done)
         }
         TaskId::ConfigResetAllSdks => {
-            manager
-                .config
-                .reset_value(&sdkm_core::config::ResetTarget::Sdks, sink.as_ref())?;
+            sdkm_core::i18n::with_locale(locale, || {
+                manager.config.reset_value(&sdkm_core::config::ResetTarget::Sdks, sink.as_ref())
+            })?;
             Ok(TaskOutcome::Done)
         }
         TaskId::ConfigResetSdk { name } => {
-            manager
-                .config
-                .reset_value(&sdkm_core::config::ResetTarget::Sdk(name), sink.as_ref())?;
+            sdkm_core::i18n::with_locale(locale, || {
+                manager
+                    .config
+                    .reset_value(&sdkm_core::config::ResetTarget::Sdk(name), sink.as_ref())
+            })?;
             Ok(TaskOutcome::Done)
         }
         TaskId::ConfigSaveNetwork {
@@ -544,25 +555,28 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
         } => {
             use sdkm_core::config::{ConfigKey, ValidatedValue};
             // 空值 = 用户清空该项：走 delete 语义（proxy 存空串会让 reqwest 代理构建失败）
-            let cfg = &mut manager.config;
-            let sink_ref = sink.as_ref();
-            match proxy {
-                Some(p) => cfg.set_value(&ConfigKey::NetworkProxy, ValidatedValue::FreeString(p), sink_ref)?,
-                None => cfg.delete_value(&ConfigKey::NetworkProxy, sink_ref)?,
-            }
-            cfg.set_value(&ConfigKey::NetworkSslVerify, ValidatedValue::Bool(ssl_verify), sink_ref)?;
-            cfg.set_value(&ConfigKey::NetworkConnectTimeout, ValidatedValue::U32(timeout), sink_ref)?;
-            cfg.set_value(&ConfigKey::NetworkCacheTtlSecs, ValidatedValue::U32(ttl), sink_ref)?;
-            match token {
-                Some(t) => cfg.set_value(&ConfigKey::NetworkGithubToken, ValidatedValue::Token(t), sink_ref)?,
-                None => cfg.delete_value(&ConfigKey::NetworkGithubToken, sink_ref)?,
-            }
-            match mirror {
-                Some(m) => {
-                    cfg.set_value(&ConfigKey::NetworkGithubDownloadMirror, ValidatedValue::FreeString(m), sink_ref)?
+            sdkm_core::i18n::with_locale(locale, || {
+                let cfg = &mut manager.config;
+                let sink_ref = sink.as_ref();
+                match proxy {
+                    Some(p) => cfg.set_value(&ConfigKey::NetworkProxy, ValidatedValue::FreeString(p), sink_ref)?,
+                    None => cfg.delete_value(&ConfigKey::NetworkProxy, sink_ref)?,
                 }
-                None => cfg.delete_value(&ConfigKey::NetworkGithubDownloadMirror, sink_ref)?,
-            }
+                cfg.set_value(&ConfigKey::NetworkSslVerify, ValidatedValue::Bool(ssl_verify), sink_ref)?;
+                cfg.set_value(&ConfigKey::NetworkConnectTimeout, ValidatedValue::U32(timeout), sink_ref)?;
+                cfg.set_value(&ConfigKey::NetworkCacheTtlSecs, ValidatedValue::U32(ttl), sink_ref)?;
+                match token {
+                    Some(t) => cfg.set_value(&ConfigKey::NetworkGithubToken, ValidatedValue::Token(t), sink_ref)?,
+                    None => cfg.delete_value(&ConfigKey::NetworkGithubToken, sink_ref)?,
+                }
+                match mirror {
+                    Some(m) => {
+                        cfg.set_value(&ConfigKey::NetworkGithubDownloadMirror, ValidatedValue::FreeString(m), sink_ref)?
+                    }
+                    None => cfg.delete_value(&ConfigKey::NetworkGithubDownloadMirror, sink_ref)?,
+                }
+                Ok::<_, anyhow::Error>(())
+            })?;
             Ok(TaskOutcome::Done)
         }
         TaskId::ConfigSetLogLevel { level } => {
@@ -583,7 +597,7 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
                 });
             }
             // 回退：当前工作目录向上找 .sdkm.toml
-            match sdkm_core::project_config::find_project_config()? {
+            match sdkm_core::i18n::with_locale(locale, sdkm_core::project_config::find_project_config)? {
                 Some((path, cfg)) => {
                     let dir = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                     Ok(TaskOutcome::ProjectPins {
@@ -609,7 +623,9 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
         TaskId::ProjectSave { dir, pins } => {
             let map: std::collections::HashMap<String, String> = pins.into_iter().collect();
             let cfg = sdkm_core::project_config::pins_from_map(map);
-            sdkm_core::project_config::write_project_config(std::path::Path::new(&dir), &cfg)?;
+            sdkm_core::i18n::with_locale(locale, || {
+                sdkm_core::project_config::write_project_config(std::path::Path::new(&dir), &cfg)
+            })?;
             Ok(TaskOutcome::Done)
         }
         TaskId::ConfigLoad | TaskId::ConfigReload => {
@@ -631,21 +647,22 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
         )))),
         TaskId::CleanData => {
             // 体积统计 + 删除是本地重段，走阻塞线程池
-            let report = spawn_blocking(move || manager.clean(true, true))
+            let report = spawn_blocking(move || sdkm_core::i18n::with_locale(locale, || manager.clean(true, true)))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))??;
             Ok(TaskOutcome::CleanDone(Ok(report.total())))
         }
         TaskId::ShellStatus => {
-            let status = sdkm_core::shell::check_shell_hook().map(|st| ShellStatus {
-                shell: st.shell.display_name().to_string(),
-                all_registered: st.all_registered(),
-                profiles: st
-                    .profiles
-                    .into_iter()
-                    .map(|p| (p.path.display().to_string(), p.registered))
-                    .collect(),
-            });
+            let status =
+                sdkm_core::i18n::with_locale(locale, sdkm_core::shell::check_shell_hook).map(|st| ShellStatus {
+                    shell: st.shell.display_name().to_string(),
+                    all_registered: st.all_registered(),
+                    profiles: st
+                        .profiles
+                        .into_iter()
+                        .map(|p| (p.path.display().to_string(), p.registered))
+                        .collect(),
+                });
             Ok(TaskOutcome::ShellStatus(status.map_err(|e| format!("{e:#}"))))
         }
         TaskId::HookInject => {
@@ -674,7 +691,7 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
         TaskId::InitRun | TaskId::Reinit => unreachable!("handled before SdkManager::new"),
         TaskId::UninstallSelf => {
             // 卸载自身要删目录/文件，走阻塞线程池
-            spawn_blocking(move || manager.uninstall_self())
+            spawn_blocking(move || sdkm_core::i18n::with_locale(locale, || manager.uninstall_self()))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))??;
             Ok(TaskOutcome::Done)
@@ -713,11 +730,13 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
             Ok(TaskOutcome::ImportDirPicked(picked))
         }
         TaskId::ConfigSaveSymlink { path } => {
-            manager.config.set_value(
-                &sdkm_core::config::ConfigKey::SymlinkDir,
-                sdkm_core::config::ValidatedValue::FreeString(path.clone()),
-                sink.as_ref(),
-            )?;
+            sdkm_core::i18n::with_locale(locale, || {
+                manager.config.set_value(
+                    &sdkm_core::config::ConfigKey::SymlinkDir,
+                    sdkm_core::config::ValidatedValue::FreeString(path.clone()),
+                    sink.as_ref(),
+                )
+            })?;
             Ok(TaskOutcome::SymlinkSaved(path))
         }
         TaskId::SdkSourcesLoad | TaskId::SdkSourcesReload => {
@@ -758,7 +777,7 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
                     extra_paths: Some(e.extra_paths),
                 })
                 .collect();
-            manager.config.set_sdk_sources(&updates, sink.as_ref())?;
+            sdkm_core::i18n::with_locale(locale, || manager.config.set_sdk_sources(&updates, sink.as_ref()))?;
             Ok(TaskOutcome::Done)
         }
         TaskId::SdkInstallExec { name, resolved } => {

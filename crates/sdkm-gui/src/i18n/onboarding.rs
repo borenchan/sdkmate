@@ -30,7 +30,7 @@ pub const ZH: OnboardingLang = OnboardingLang {
     btn_elevate: "以管理员身份重启",
     btn_exit: "退出",
     initializing: "正在初始化，请稍候...",
-    init_done: "初始化完成（终端需重新打开后生效）",
+    init_done: "初始化完成！重新打开终端即可使用 sdkm 命令",
 };
 
 /// English

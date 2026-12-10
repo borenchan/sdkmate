@@ -241,7 +241,7 @@ pub const ZH: SettingsLang = SettingsLang {
     reset_sdk_desc: "该 SDK 的版本源、下载源、二进制目录与环境变量将恢复内置默认，当前激活版本保留。",
     toast_reset_network: "网络设置已恢复默认",
     toast_reset_all_sdks: "全部内置 SDK 已恢复默认",
-    toast_reset_sdk: "已将 {name} 恢复默认",
+    toast_reset_sdk: "{name} 已恢复默认设置",
     toast_network_saved: "网络设置已保存",
     toast_sources_saved: "SDK 源配置已保存",
     toast_symlink_saved: "符号链接目录已更新",

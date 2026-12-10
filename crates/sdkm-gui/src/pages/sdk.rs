@@ -309,8 +309,12 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
         .flex_col()
         .p(px(card_pad()))
         .gap_3()
-        // 420px：版本行单行放得下「版本名 + 使用中/软链接徽标 + 切换/卸载」（340 会溢出）
-        .w(px(420.))
+        // 弹性宽度：约占内容区 28%，窗口越宽详情越宽；420px 保底（版本行单行放得下
+        // 「版本名 + 使用中/软链接徽标 + 切换/卸载」）、520px 封顶，
+        // 小窗不挤压表格、全屏不至于一条窄柱（列表 flex_1 吃掉其余空间）
+        .w(gpui::DefiniteLength::Fraction(0.28))
+        .min_w(px(420.))
+        .max_w(px(520.))
         .flex_shrink_0()
         .child(
             match state.selected.and_then(|i| app.sdk_rows.as_ref().and_then(|r| r.get(i))) {
@@ -641,7 +645,8 @@ fn sdk_detail(app: &GuiApp, it: &SdkListItem, cx: &Context<GuiApp>) -> AnyElemen
     // ── 底部操作行：导入本地版本（唯一主入口，Primary 突出）──
     // 手输版本弹窗已移除（2026-12-08 用户裁定）：安装统一走「安装新版本」tab 的远程列表，
     // 用户先看得到可装版本再点安装，不再盲输版本号
-    col = col.child(h_flex().gap_2().child(btn(
+    // flex_wrap：英文等长文案超出面板宽度时换行兜底，不横向溢出
+    col = col.child(h_flex().gap_2().flex_wrap().child(btn(
         "import-local",
         BtnVariant::Primary,
         BtnSize::Large,

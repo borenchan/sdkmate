@@ -218,6 +218,7 @@ impl GuiApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let prefs = GuiPrefs::load();
         set_density(prefs.density);
+        crate::prefs::set_lang(prefs.lang);
         // 关闭最后一个窗口即退出：macOS 默认 Explicit 会让进程和托盘图标在窗口销毁后残留
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         let lang = Lang::pick(prefs.lang);
@@ -602,7 +603,7 @@ impl GuiApp {
                     // 图标与文字垂直居中对齐（items_start 会让图标相对文字偏上）
                     .items_center()
                     .min_w(px(260.))
-                    .max_w(px(560.))
+                    .max_w(px(680.))
                     .min_w_0()
                     .overflow_hidden()
                     .px_4()
@@ -618,6 +619,8 @@ impl GuiApp {
                             .min_w_0()
                             .text_sm()
                             .text_color(theme.foreground)
+                            // 短消息单行；含路径等长内容最多两行，超出以省略号截断兜底
+                            .line_clamp(2)
                             .child(toast.msg.clone()),
                     ),
             )
@@ -638,6 +641,7 @@ impl GuiApp {
     pub fn set_lang(&mut self, lang: GuiLang, cx: &mut Context<Self>) {
         self.prefs.lang = lang;
         self.lang = Lang::pick(lang);
+        crate::prefs::set_lang(lang);
         // 托盘右键菜单文案跟随语言
         if let Some(tray) = &self.tray {
             tray.set_lang(self.lang);
@@ -1538,7 +1542,10 @@ impl GuiApp {
             );
 
         v_flex()
-            .w(px(density().sidebar_width()))
+            // 侧边栏随窗口宽度弹性伸缩（比例 + 上下限）
+            .w(gpui::DefiniteLength::Fraction(0.11))
+            .min_w(px(density().sidebar_width()))
+            .max_w(px(240.))
             .h_full()
             .flex_shrink_0()
             .bg(theme.sidebar)
