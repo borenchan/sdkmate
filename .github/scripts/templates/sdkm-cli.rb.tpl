@@ -29,11 +29,18 @@ class SdkmCli < Formula
   end
 
   # 压缩包只含隐藏目录 .sdkm/，brew 默认 stage 用 Dir["*"] 判空 archive
-  # 匹配不到点前缀目录会误报 "Empty archive"；这里手动解包跳过该检查
+  # 匹配不到点前缀目录会误报 "Empty archive"；这里手动解包跳过该检查。
+  # 必须 chdir 到独立临时目录再解包：原版 stage 的 Dir.chdir 被覆盖掉，
+  # 若在调用方 cwd 解包会污染当前目录（从 repo 跑 brew 时曾误删根文件）
   def stage(*_args, **_opts, &_block)
-    self.buildpath = Pathname.pwd
-    system "tar", "xzf", active_spec.downloader.cached_location.to_s
-    _block.call
+    require "tmpdir" # brew 未全局加载 tmpdir，Dir.mktmpdir 需显式 require
+    Dir.mktmpdir("sdkm-stage") do |dir|
+      self.buildpath = Pathname.new(dir)
+      Dir.chdir(dir) do
+        system "tar", "xzf", active_spec.downloader.cached_location.to_s
+        _block.call
+      end
+    end
   ensure
     self.buildpath = nil
   end
