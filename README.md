@@ -158,7 +158,30 @@ what python do I have      → sdkm list
 
 ## 📦 Installation
 
-Download the archive for your platform from the [Releases](https://github.com/borenchan/sdkmate/releases) page:
+**macOS / Linux (Homebrew)**
+
+```bash
+brew install borenchan/tap/sdkm
+```
+
+**Windows (Scoop)**
+
+```powershell
+scoop bucket add borenchan https://github.com/borenchan/scoop-bucket
+scoop install borenchan/sdkm
+```
+
+**One-line script** — installs the latest release to `~/.sdkm` (or `$SDKM_HOME`). Re-running upgrades in place; config and installed SDKs are preserved.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.sh | bash    # macOS / Linux
+```
+
+```powershell
+irm https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.ps1 | iex          # Windows
+```
+
+**Manual download** — grab the archive for your platform from the [Releases](https://github.com/borenchan/sdkmate/releases) page:
 
 - **CLI only** — `sdkm-<os>-<arch>[-gnu|-musl]`
 - **Desktop (CLI + GUI)** — `sdkm-desktop-<os>-<arch>[-gnu]`, containing both `sdkm` and `sdkm-gui`
@@ -166,6 +189,8 @@ Download the archive for your platform from the [Releases](https://github.com/bo
 Extract anywhere (preserve the `.sdkm/` directory structure), then cd into `.sdkm/` to get started. On first launch the GUI offers a one-click initialization.
 
 > **⚠️ Windows users**: run `init`/`switch` in an administrator terminal (writes system env vars `HKEY_LOCAL_MACHINE` + creates symbolic links).
+
+> **🗑️ Uninstalling**: run `sdkm self uninstall` **first** (it needs the working binary to clean env integration and SDK data), then remove the binary — manually for script/zip installs, or via `brew uninstall sdkm` / `scoop uninstall sdkm` for package-manager installs (they only remove their own files). See [FAQ · uninstall](./docs/faq.md).
 
 ---
 

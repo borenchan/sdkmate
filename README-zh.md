@@ -158,7 +158,30 @@ sdkm 自带一份自包含的 [agent skill 文档](./skills/SKILL.md)——Claud
 
 ## 📦 安装
 
-前往 [Releases](https://github.com/borenchan/sdkmate/releases) 页面下载对应平台的压缩包：
+**macOS / Linux（Homebrew）**
+
+```bash
+brew install borenchan/tap/sdkm
+```
+
+**Windows（Scoop）**
+
+```powershell
+scoop bucket add borenchan https://github.com/borenchan/scoop-bucket
+scoop install borenchan/sdkm
+```
+
+**一行脚本安装** — 拉取最新 Release 装到 `~/.sdkm`（或 `$SDKM_HOME`）。重复执行即原地升级，config 与已装 SDK 不受影响。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.sh | bash    # macOS / Linux
+```
+
+```powershell
+irm https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.ps1 | iex          # Windows
+```
+
+**手动下载** — 前往 [Releases](https://github.com/borenchan/sdkmate/releases) 页面下载对应平台的压缩包：
 
 - **纯 CLI** — `sdkm-<os>-<arch>[-gnu|-musl]`
 - **Desktop（CLI + GUI）** — `sdkm-desktop-<os>-<arch>[-gnu]`，同时包含 `sdkm` 与 `sdkm-gui`
@@ -166,6 +189,8 @@ sdkm 自带一份自包含的 [agent skill 文档](./skills/SKILL.md)——Claud
 解压到任意目录即可（保留 `.sdkm/` 目录结构），进入 `.sdkm/` 目录即可开始使用。首次启动 GUI 时会提供一键初始化引导。
 
 > **⚠️ Windows 用户**：`init`/`switch` 需以管理员权限启动终端运行（写入系统环境变量 `HKEY_LOCAL_MACHINE` + 创建符号链接）。
+
+> **🗑️ 卸载**：先执行 `sdkm self uninstall`（清理环境集成与 SDK 数据需要能运行的二进制），再删除二进制 —— 脚本/压缩包安装手动删文件即可，包管理器安装用 `brew uninstall sdkm` / `scoop uninstall sdkm`（它们只删自己的程序文件）。详见 [FAQ · 卸载](./docs/faq.md)。
 
 ---
 
