@@ -41,8 +41,10 @@ curl -fsSL --http1.1 --retry 3 --connect-timeout 30 "https://github.com/$REPO/re
 # 压缩包内是 .sdkm/ 目录：先解到临时目录，只覆盖二进制，不动已有 config/store
 tar -xzf "$tmp/$asset" -C "$tmp"
 mkdir -p "$INSTALL_DIR"
-cp "$tmp/.sdkm/sdkm" "$INSTALL_DIR/sdkm"
-chmod +x "$INSTALL_DIR/sdkm"
+# 先写暂存文件再原子替换，避免中断留下半截二进制
+cp "$tmp/.sdkm/sdkm" "$INSTALL_DIR/sdkm.new"
+chmod +x "$INSTALL_DIR/sdkm.new"
+mv -f "$INSTALL_DIR/sdkm.new" "$INSTALL_DIR/sdkm"
 
 echo ""
 echo "Installed sdkm $tag to $INSTALL_DIR"

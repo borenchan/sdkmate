@@ -45,17 +45,32 @@ pub fn check_rollback_exclusive() -> Msg {
     )
 }
 
+/// 各包管理器对应的升级命令（文案提示共用）
+fn upgrade_command(manager: &str) -> Option<&'static str> {
+    match manager {
+        "Homebrew" => Some("brew upgrade sdkm"),
+        "Scoop" => Some("scoop update sdkm"),
+        "WinGet" => Some("winget upgrade sdkm"),
+        _ => None,
+    }
+}
+
 pub fn managed_by_package_manager(exe_dir: &str, manager: &str) -> Msg {
+    let (en_action, zh_action) = match upgrade_command(manager) {
+        Some(cmd) => (format!("run `{cmd}` instead"), format!("请改用 `{cmd}` 升级")),
+        None => (
+            "run the package manager's own upgrade command instead".to_string(),
+            "请改用包管理器自带的升级命令".to_string(),
+        ),
+    };
     Msg {
         en: format!(
             "`sdkm self update` is disabled here: sdkm is managed by {manager} ({exe_dir}). \
-             Updating in place would break {manager}'s version tracking — \
-             run `{manager}`'s own upgrade command instead (e.g. `brew upgrade sdkm` / `scoop update sdkm`)"
+             Updating in place would break {manager}'s version tracking — {en_action}"
         ),
         zh: format!(
             "此处已禁用 `sdkm self update`：sdkm 由 {manager} 管理（{exe_dir}）。\
-             原地替换会破坏 {manager} 的版本记录 —— \
-             请改用 {manager} 自己的升级命令（如 `brew upgrade sdkm` / `scoop update sdkm`）"
+             原地替换会破坏 {manager} 的版本记录 —— {zh_action}"
         ),
     }
 }
@@ -93,6 +108,17 @@ pub fn update_apply_hint() -> Msg {
         "run `sdkm self update` (without --check) to apply",
         "执行 `sdkm self update`（不带 --check）即可更新",
     )
+}
+
+/// 包管理器安装的升级提示：不能用 self update，指向管理器自己的命令
+pub fn update_apply_hint_managed(manager: &str) -> Msg {
+    match upgrade_command(manager) {
+        Some(cmd) => Msg {
+            en: format!("apply the update with `{cmd}`"),
+            zh: format!("请用 `{cmd}` 升级"),
+        },
+        None => update_apply_hint(),
+    }
 }
 
 pub fn asset_not_in_release(asset: &str, version: &str) -> Msg {

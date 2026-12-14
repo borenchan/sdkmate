@@ -205,7 +205,12 @@ impl SdkManager {
         }
         if check {
             self.sink.info_msg(i18n::update_available(CURRENT_VERSION, &target_version));
-            self.sink.info_msg(i18n::update_apply_hint());
+            // 包管理器安装不能 self update，提示改用管理器自己的升级命令
+            let hint = match exe.as_deref().and_then(package_manager_of) {
+                Some(manager) => i18n::update_apply_hint_managed(manager),
+                None => i18n::update_apply_hint(),
+            };
+            self.sink.info_msg(hint);
             return Ok(SelfUpdateOutcome::Checked { latest: target_version });
         }
 
@@ -453,20 +458,26 @@ fn installed_binaries() -> Result<InstalledBinaries> {
 /// brew 的真身在 Cellar/<name>/<ver>/（libexec），scoop 在 apps/<app>/current/，
 /// winget portable 在 WinGet/Packages/；只匹配程序本体目录，不会误伤 links 里的 SDK。
 fn package_manager_of(exe: &Path) -> Option<&'static str> {
-    let s = exe.to_string_lossy();
-    // 统一分隔符，同一份特征同时匹配 Unix 与 Windows 路径
-    let norm = s.replace('\\', "/");
-    let markers = [
+    // Unix 路径区分大小写；Windows 不区分（自定义 Scoop 根可能是 D:\Scoop），先统一小写
+    const MARKERS: &[(&str, &str)] = &[
         ("/Cellar/", "Homebrew"),
         ("/linuxbrew/", "Homebrew"),
-        ("/Cellar", "Homebrew"),
         ("/scoop/apps/", "Scoop"),
         ("/WinGet/Packages/", "WinGet"),
     ];
-    markers
-        .into_iter()
-        .find(|(frag, _)| norm.contains(frag))
-        .map(|(_, manager)| manager)
+    const WINDOWS_MARKERS: &[(&str, &str)] = &[
+        ("/cellar/", "Homebrew"),
+        ("/scoop/apps/", "Scoop"),
+        ("/winget/packages/", "WinGet"),
+    ];
+    // 统一分隔符，同一份特征同时匹配 Unix 与 Windows 路径
+    let norm = exe.to_string_lossy().replace('\\', "/");
+    let (hay, markers): (String, &[(&str, &str)]) = if cfg!(windows) {
+        (norm.to_lowercase(), WINDOWS_MARKERS)
+    } else {
+        (norm, MARKERS)
+    };
+    markers.iter().find(|(frag, _)| hay.contains(frag)).map(|(_, manager)| *manager)
 }
 
 /// 自更新是否应被包管理器拦截：`--check` 只读，放行；否则命中特征即拦截
@@ -731,8 +742,26 @@ mod tests {
         // 手动/脚本安装（含 .sdkm 目录）不误伤
         assert_eq!(package_manager_of(Path::new("/home/u/.sdkm/sdkm")), None);
         assert_eq!(package_manager_of(Path::new(r"D:\tools\.sdkm\sdkm.exe")), None);
+        // 只认完整的目录段，Cellar-tools 这类前缀不算
+        assert_eq!(package_manager_of(Path::new("/opt/Cellar-tools/sdkm")), None);
         // links 目录里的 SDK 二进制（/java/bin/java 等）不含特征，不受影响
         assert_eq!(package_manager_of(Path::new("/home/u/.sdkm/links/java/bin/java")), None);
+    }
+
+    /// Windows 路径不区分大小写：自定义 Scoop 根目录常写成 D:\Scoop
+    #[test]
+    #[cfg(windows)]
+    fn package_manager_detection_is_case_insensitive_on_windows() {
+        assert_eq!(
+            package_manager_of(Path::new(r"D:\Scoop\apps\sdkm\current\sdkm.exe")),
+            Some("Scoop")
+        );
+        assert_eq!(
+            package_manager_of(Path::new(
+                r"C:\Users\u\AppData\Local\Microsoft\WinGet\Packages\Borenchan.Sdkm\sdkm.exe"
+            )),
+            Some("WinGet")
+        );
     }
 
     #[test]
