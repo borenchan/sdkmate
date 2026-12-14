@@ -1,0 +1,66 @@
+class Sdkm < Formula
+  desc "Cross-platform SDK version manager (Java, Node.js, Python, Maven, Go...)"
+  homepage "https://github.com/borenchan/sdkmate"
+  version "@VER@"
+  license "Apache-2.0"
+
+  on_macos do
+    if Hardware::CPU.arm?
+      url "https://github.com/borenchan/sdkmate/releases/download/v@VER@/sdkm-macos-aarch64.tar.gz"
+      sha256 "@SHA_MAC_ARM@"
+    else
+      url "https://github.com/borenchan/sdkmate/releases/download/v@VER@/sdkm-macos-x86_64.tar.gz"
+      sha256 "@SHA_MAC_X64@"
+    end
+  end
+
+  on_linux do
+    # musl 全静态产物：不依赖宿主 glibc 版本
+    if Hardware::CPU.arm?
+      url "https://github.com/borenchan/sdkmate/releases/download/v@VER@/sdkm-linux-aarch64-musl.tar.gz"
+      sha256 "@SHA_LINUX_ARM@"
+    else
+      url "https://github.com/borenchan/sdkmate/releases/download/v@VER@/sdkm-linux-x86_64-musl.tar.gz"
+      sha256 "@SHA_LINUX_X64@"
+    end
+  end
+
+  # 压缩包只含隐藏目录 .sdkm/，brew 默认 stage 用 Dir["*"] 判空 archive
+  # 匹配不到点前缀目录会误报 "Empty archive"；这里手动解包跳过该检查
+  def stage(*_args, **_opts, &_block)
+    self.buildpath = Pathname.pwd
+    system "tar", "xzf", active_spec.downloader.cached_location.to_s
+    _block.call
+  ensure
+    self.buildpath = nil
+  end
+
+  def install
+    # 压缩包内 .sdkm/ 目录包裹二进制；真身放 libexec，bin 暴露 wrapper
+    libexec.install ".sdkm/sdkm"
+
+    # home 默认指向 brew 持久目录（brew upgrade 不丢已装 SDK）；用户自设 SDKM_HOME 优先
+    (bin/"sdkm").write <<~SH
+      #!/bin/bash
+      export SDKM_HOME="${SDKM_HOME:-#{var}/sdkm}"
+      exec "#{libexec}/sdkm" "$@"
+    SH
+    chmod 0755, bin/"sdkm"
+  end
+
+  post_install_steps do
+    mkdir_p "sdkm", base: :var
+  end
+
+  def caveats
+    <<~EOS
+      Run `sdkm init` to set up PATH and shell integration.
+      SDK data lives in #{var}/sdkm (override with SDKM_HOME).
+      Use `brew upgrade sdkm` instead of `sdkm self update`.
+    EOS
+  end
+
+  test do
+    system bin/"sdkm", "--version"
+  end
+end

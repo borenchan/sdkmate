@@ -45,6 +45,21 @@ pub fn check_rollback_exclusive() -> Msg {
     )
 }
 
+pub fn managed_by_package_manager(exe_dir: &str, manager: &str) -> Msg {
+    Msg {
+        en: format!(
+            "`sdkm self update` is disabled here: sdkm is managed by {manager} ({exe_dir}). \
+             Updating in place would break {manager}'s version tracking — \
+             run `{manager}`'s own upgrade command instead (e.g. `brew upgrade sdkm` / `scoop update sdkm`)"
+        ),
+        zh: format!(
+            "此处已禁用 `sdkm self update`：sdkm 由 {manager} 管理（{exe_dir}）。\
+             原地替换会破坏 {manager} 的版本记录 —— \
+             请改用 {manager} 自己的升级命令（如 `brew upgrade sdkm` / `scoop update sdkm`）"
+        ),
+    }
+}
+
 pub fn current_version_detail(version: &str) -> Msg {
     Msg {
         en: format!("current: v{version}"),

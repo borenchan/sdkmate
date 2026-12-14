@@ -172,6 +172,17 @@ impl SdkManager {
         if check && rollback {
             return Err(err(i18n::check_rollback_exclusive(), locale));
         }
+        // 包管理器安装防护：原地替换会破坏包管理器的版本记录，一进来就挡（不查网、不下载）。
+        // `--check` 只读不写，放行（用户看版本差无妨）；真正要动二进制的路径全部拦截
+        let exe = env::current_exe().ok();
+        if let (false, Some(manager)) = (!check, exe.as_deref().and_then(package_manager_of)) {
+            let exe_dir = exe
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
+            return Err(err(i18n::managed_by_package_manager(&exe_dir, manager), locale));
+        }
         let release = if rollback {
             self.fetch_previous_release().await?
         } else {
@@ -438,6 +449,26 @@ fn installed_binaries() -> Result<InstalledBinaries> {
     })
 }
 
+/// 包管理器安装特征（exe 路径含这些片段说明二进制归包管理器管辖）。
+/// brew 的真身在 Cellar/<name>/<ver>/（libexec），scoop 在 apps/<app>/current/，
+/// winget portable 在 WinGet/Packages/；只匹配程序本体目录，不会误伤 links 里的 SDK。
+fn package_manager_of(exe: &Path) -> Option<&'static str> {
+    let s = exe.to_string_lossy();
+    // 统一分隔符，同一份特征同时匹配 Unix 与 Windows 路径
+    let norm = s.replace('\\', "/");
+    let markers = [
+        ("/Cellar/", "Homebrew"),
+        ("/linuxbrew/", "Homebrew"),
+        ("/Cellar", "Homebrew"),
+        ("/scoop/apps/", "Scoop"),
+        ("/WinGet/Packages/", "WinGet"),
+    ];
+    markers
+        .into_iter()
+        .find(|(frag, _)| norm.contains(frag))
+        .map(|(_, manager)| manager)
+}
+
 /// 所有已安装二进制是否都报告目标版本（GUI 不支持 --version 的旧版本会被视为未对齐）
 fn all_at_version(binaries: &InstalledBinaries, version: &str) -> bool {
     let cli_ok = spawn_version(&binaries.cli)
@@ -667,5 +698,35 @@ mod tests {
     fn previous_ordering_prefers_highest_older() {
         assert!(is_newer("0.5.6", "0.5.5"));
         assert!(!is_newer("0.5.5", "0.5.6"));
+    }
+
+    #[test]
+    fn package_manager_detection_matches_installer_paths() {
+        // brew：Cellar 与 linuxbrew 前缀（macOS / Linux 各一）
+        assert_eq!(
+            package_manager_of(Path::new("/opt/homebrew/Cellar/sdkm/0.6.6/libexec/sdkm")),
+            Some("Homebrew")
+        );
+        assert_eq!(
+            package_manager_of(Path::new("/home/linuxbrew/.linuxbrew/Cellar/sdkm/0.6.6/libexec/sdkm")),
+            Some("Homebrew")
+        );
+        // scoop：apps/<app>/current（Windows 反斜杠路径统一后匹配）
+        assert_eq!(
+            package_manager_of(Path::new(r"C:\Users\u\scoop\apps\sdkm\current\.sdkm\sdkm.exe")),
+            Some("Scoop")
+        );
+        // winget portable 安装目录
+        assert_eq!(
+            package_manager_of(Path::new(
+                r"C:\Users\u\AppData\Local\Microsoft\WinGet\Packages\Borenchan.Sdkm\sdkm.exe"
+            )),
+            Some("WinGet")
+        );
+        // 手动/脚本安装（含 .sdkm 目录）不误伤
+        assert_eq!(package_manager_of(Path::new("/home/u/.sdkm/sdkm")), None);
+        assert_eq!(package_manager_of(Path::new(r"D:\tools\.sdkm\sdkm.exe")), None);
+        // links 目录里的 SDK 二进制（/java/bin/java 等）不含特征，不受影响
+        assert_eq!(package_manager_of(Path::new("/home/u/.sdkm/links/java/bin/java")), None);
     }
 }
