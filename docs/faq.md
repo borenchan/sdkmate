@@ -198,8 +198,8 @@ sdkm self uninstall    # 清理所有受管 SDK 的激活环境、当前 shell p
 之后按安装方式删除程序本体：
 
 - **手动解压 / 安装脚本**：手动删二进制（运行中的程序跨平台无法可靠自删）。
-- **Homebrew**：`brew uninstall sdkm`。`self uninstall` 已清掉 `$(brew --prefix)/var/sdkm` 里的数据，残留的空目录可留可删。
-- **Scoop**：`scoop uninstall sdkm`，加 `--purge` 可一并清掉空的 persist 目录。
+- **Homebrew**：`brew uninstall sdkm`（纯 CLI 装的是 `sdkm-cli` 就卸 `sdkm-cli`）。`self uninstall` 已清掉 `$(brew --prefix)/var/sdkm` 里的数据，残留的空目录可留可删。
+- **Scoop**：`scoop uninstall sdkm`（或 `sdkm-cli`），加 `--purge` 可一并清掉空的 persist 目录。
 - Windows 上 `self uninstall` 同样需要管理员终端（要清理 `HKEY_LOCAL_MACHINE` 系统环境变量）。
 
 ⚠️ 顺序不能反：包管理器只删它装的程序文件，不感知 sdkm 的环境集成（PATH / 注册表 / profile / 托管 env 文件）——这些只能靠还活着的 `sdkm self uninstall` 清理。先卸了二进制，残留就只能手动清了。

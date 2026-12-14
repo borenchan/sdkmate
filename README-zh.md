@@ -158,27 +158,35 @@ sdkm 自带一份自包含的 [agent skill 文档](./skills/SKILL.md)——Claud
 
 ## 📦 安装
 
+所有渠道默认安装 **desktop 版（CLI + GUI）**；服务器 / 极简环境可选纯 CLI 变体。
+
 **macOS / Linux（Homebrew）**
 
 ```bash
-brew install borenchan/tap/sdkm
+brew install borenchan/tap/sdkm          # desktop（CLI + GUI）
+brew install borenchan/tap/sdkm-cli      # 纯 CLI（Linux 为 musl 全静态，零依赖）
 ```
+
+> Linux desktop 用 gnu 包（GUI 需图形栈，glibc ≥ 2.35）；老系统 / 无图形环境请用 `sdkm-cli`。两个 formula 互斥，二选一。
 
 **Windows（Scoop）**
 
 ```powershell
 scoop bucket add borenchan https://github.com/borenchan/scoop-bucket
-scoop install borenchan/sdkm
+scoop install borenchan/sdkm             # desktop（CLI + GUI）
+scoop install borenchan/sdkm-cli         # 纯 CLI
 ```
 
-**一行脚本安装** — 拉取最新 Release 装到 `~/.sdkm`（或 `$SDKM_HOME`）。重复执行即原地升级，config 与已装 SDK 不受影响。
+**一行脚本安装** — 拉取最新 Release 装到 `~/.sdkm`（或 `$SDKM_HOME`）。重复执行即原地升级，config 与已装 SDK 不受影响。默认 desktop，加 CLI 开关则只装 CLI。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.sh | bash    # macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.sh | bash              # macOS / Linux（desktop）
+curl -fsSL https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.sh | bash -s -- --cli  # 纯 CLI
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.ps1 | iex          # Windows
+irm https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.ps1 | iex                     # Windows（desktop）
+$env:SDKM_CLI='1'; irm https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.ps1 | iex  # 纯 CLI
 ```
 
 **手动下载** — 前往 [Releases](https://github.com/borenchan/sdkmate/releases) 页面下载对应平台的压缩包：
@@ -190,7 +198,7 @@ irm https://raw.githubusercontent.com/borenchan/sdkmate/master/scripts/install.p
 
 > **⚠️ Windows 用户**：`init`/`switch` 需以管理员权限启动终端运行（写入系统环境变量 `HKEY_LOCAL_MACHINE` + 创建符号链接）。
 
-> **🗑️ 卸载**：先执行 `sdkm self uninstall`（清理环境集成与 SDK 数据需要能运行的二进制），再删除二进制 —— 脚本/压缩包安装手动删文件即可，包管理器安装用 `brew uninstall sdkm` / `scoop uninstall sdkm`（它们只删自己的程序文件）。详见 [FAQ · 卸载](./docs/faq.md)。
+> **🗑️ 卸载**：先执行 `sdkm self uninstall`（清理环境集成与 SDK 数据需要能运行的二进制），再删除二进制 —— 脚本/压缩包安装手动删文件即可，包管理器安装用 `brew uninstall sdkm` / `scoop uninstall sdkm`（或你装的 `-cli` 变体；它们只删自己的程序文件）。详见 [FAQ · 卸载](./docs/faq.md)。
 
 ---
 

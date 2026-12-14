@@ -441,7 +441,7 @@ sdkm clean --tmp      # 只清下载、解压、自更新的临时文件
 
 卸载 sdkm：清理所有被管理 SDK 的激活环境（符号链接 / PATH / 环境变量 / `current_version`），**移除当前 shell 的 profile 里的 sdkm hook 行**（固定注释 + hook 调用行，含 PowerShell legacy 形态）与**旧版直写进该 profile 的 sdkm PATH / 环境变量行**（只删路径在 sdkm home 或 `links/` 目录树内的行，精准匹配、宁可漏删），删除托管环境文件与 home 目录内容（store/links/.tmp/cache/config.toml）。config.toml 已不存在（此前卸载过/未 init）时会降级用默认配置继续清理残留。破坏性操作，强制交互确认、不可跳过。sdkm 二进制本身需手动删除（运行中的 exe 跨平台不可靠自删）。
 
-包管理器安装（Homebrew / Scoop）：本命令同样完整生效（home 即 `var/sdkm` 或 persist 目录，wrapper 会带过去），**先执行本命令再 `brew uninstall sdkm` / `scoop uninstall sdkm`**——包管理器只删程序文件，环境集成只有本命令能清。升级也请走 `brew upgrade` / `scoop update`，不要用 `sdkm self update`（会绕过包管理器替换二进制，造成版本记录错乱）。
+包管理器安装（Homebrew / Scoop，默认 desktop 版 `sdkm`，纯 CLI 为 `sdkm-cli`）：本命令同样完整生效（home 即 `var/sdkm` 或 persist 目录，wrapper 会带过去），**先执行本命令再 `brew uninstall sdkm` / `scoop uninstall sdkm`**（装的是 `-cli` 变体就卸对应变体）——包管理器只删程序文件，环境集成只有本命令能清。升级也请走 `brew upgrade` / `scoop update`，不要用 `sdkm self update`（会绕过包管理器替换二进制，造成版本记录错乱）。
 
 ### sdkm self update
 
