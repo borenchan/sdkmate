@@ -175,7 +175,7 @@ impl SdkManager {
         // 包管理器安装防护：原地替换会破坏包管理器的版本记录，一进来就挡（不查网、不下载）。
         // `--check` 只读不写，放行（用户看版本差无妨）；真正要动二进制的路径全部拦截
         let exe = env::current_exe().ok();
-        if let (false, Some(manager)) = (!check, exe.as_deref().and_then(package_manager_of)) {
+        if let Some(manager) = exe.as_deref().and_then(|p| self_update_block_reason(check, p)) {
             let exe_dir = exe
                 .as_deref()
                 .and_then(|p| p.parent())
@@ -469,6 +469,11 @@ fn package_manager_of(exe: &Path) -> Option<&'static str> {
         .map(|(_, manager)| manager)
 }
 
+/// 自更新是否应被包管理器拦截：`--check` 只读，放行；否则命中特征即拦截
+fn self_update_block_reason(check: bool, exe: &Path) -> Option<&'static str> {
+    if check { None } else { package_manager_of(exe) }
+}
+
 /// 所有已安装二进制是否都报告目标版本（GUI 不支持 --version 的旧版本会被视为未对齐）
 fn all_at_version(binaries: &InstalledBinaries, version: &str) -> bool {
     let cli_ok = spawn_version(&binaries.cli)
@@ -728,5 +733,16 @@ mod tests {
         assert_eq!(package_manager_of(Path::new(r"D:\tools\.sdkm\sdkm.exe")), None);
         // links 目录里的 SDK 二进制（/java/bin/java 等）不含特征，不受影响
         assert_eq!(package_manager_of(Path::new("/home/u/.sdkm/links/java/bin/java")), None);
+    }
+
+    #[test]
+    fn self_update_guard_skips_check_but_blocks_apply() {
+        let cellar = Path::new("/home/linuxbrew/.linuxbrew/Cellar/sdkm/0.6.6/libexec/sdkm");
+        // --check 只读查询，放行
+        assert_eq!(self_update_block_reason(true, cellar), None);
+        // 真正执行（升级/回退）必须拦截
+        assert_eq!(self_update_block_reason(false, cellar), Some("Homebrew"));
+        // 非包管理器安装不拦截
+        assert_eq!(self_update_block_reason(false, Path::new("/home/u/.sdkm/sdkm")), None);
     }
 }
