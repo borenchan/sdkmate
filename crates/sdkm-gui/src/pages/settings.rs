@@ -10,11 +10,13 @@ use crate::app::{
 };
 use crate::components::{BtnSize, BtnVariant, btn, card, empty_state, pager, pill, sdk_icon};
 use crate::data::{SdkSourceEntry, TaskId};
-use crate::prefs::{GuiDensity, GuiLang, GuiThemeMode, card_pad, set_density};
+use crate::prefs::{GuiDensity, GuiLang, GuiThemeMode, card_pad, density, set_density};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -257,27 +259,44 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
         custom_card(app, cx).into_any_element(),
     ];
 
+    let pad_x = density().page_pad_x();
+
     v_flex()
         .size_full()
         .gap_4()
-        .child(crate::components::page_header(
-            IconName::Settings,
-            t.settings.title,
-            t.settings.subtitle,
-            cx,
-        ))
-        .child(tab_bar)
         .child(
             v_flex()
-                .id("settings-scroll")
+                .gap_4()
+                // 顶部区保留页面左右内边距；滚动容器铺满整宽，滚动条才能落在窗口外缘
+                .px(px(pad_x))
+                .child(crate::components::page_header(
+                    IconName::Settings,
+                    t.settings.title,
+                    t.settings.subtitle,
+                    cx,
+                ))
+                .child(tab_bar),
+        )
+        .child(
+            // 滚动条挂在外层固定容器上（不要挂在滚动元素自身，否则会随内容一起滚走）；
+            // 滚动容器铺满整宽、卡片用页内边距留白，滚动条落窗口最右缘
+            v_flex()
+                .id("settings-scroll-wrap")
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .gap_4()
-                .pb_4()
                 .w_full()
-                .overflow_y_scroll()
-                .track_scroll(&st.scroll)
-                .children(sections)
+                .child(
+                    v_flex()
+                        .id("settings-scroll")
+                        .size_full()
+                        .gap_4()
+                        .pb_4()
+                        .px(px(pad_x))
+                        .overflow_y_scroll()
+                        .track_scroll(&st.scroll)
+                        .children(sections),
+                )
                 .vertical_scrollbar(&st.scroll),
         )
 }
@@ -424,23 +443,20 @@ fn default_page_dropdown(app: &GuiApp) -> impl IntoElement {
         "diagnostics" => t.common.nav_diagnostics,
         _ => t.common.nav_overview,
     };
-    let menu = DropdownButton::new("default-page-dropdown")
-        .button(
-            Button::new("default-page-btn")
-                .outline()
-                .small()
-                .w(px(180.))
-                .icon(IconName::House)
-                .label(current),
-        )
+    Button::new("default-page-btn")
+        .outline()
+        .small()
+        .w(px(160.))
+        .icon(IconName::House)
+        .label(current)
+        .dropdown_caret(true)
         .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, _| {
             menu.menu(t.common.nav_overview, Box::new(SetDefaultOverview))
                 .menu(t.common.nav_sdk, Box::new(SetDefaultSdk))
                 .menu(t.common.nav_projects, Box::new(SetDefaultProjects))
                 .menu(t.common.nav_settings, Box::new(SetDefaultSettings))
                 .menu(t.common.nav_diagnostics, Box::new(SetDefaultDiagnostics))
-        });
-    div().w(px(220.)).child(menu)
+        })
 }
 
 /// 界面偏好卡（语言/主题/默认页面/密度——gui.toml 即时生效）
@@ -544,29 +560,13 @@ fn interface_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
     #[cfg(windows)]
     let tray_row = setting_row(t.settings.lbl_close_to_tray, t.settings.lbl_close_to_tray_desc, {
         let theme = cx.theme();
-        div()
-            .id("tray-toggle")
-            .px_4()
-            .py_1p5()
-            .rounded_full()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
-            .when(app.prefs.close_to_tray, |el| el.bg(theme.primary).text_color(rgb(0xffffff)))
-            .when(!app.prefs.close_to_tray, |el| {
-                el.bg(theme.muted).text_color(theme.muted_foreground)
-            })
-            .on_click(cx.listener(|app, _, _, cx| {
-                app.set_close_to_tray(!app.prefs.close_to_tray, cx);
+        Switch::new("tray-toggle")
+            .checked(app.prefs.close_to_tray)
+            .color(theme.success)
+            .accessibility_label(t.settings.lbl_close_to_tray)
+            .on_click(cx.listener(|app, on, _, cx| {
+                app.set_close_to_tray(*on, cx);
             }))
-            .child(
-                if app.prefs.close_to_tray {
-                    t.settings.ssl_on
-                } else {
-                    t.settings.ssl_off
-                }
-                .to_string(),
-            )
     });
 
     #[cfg(windows)]
@@ -613,38 +613,24 @@ fn network_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
         .child(setting_row(
             t.settings.lbl_ssl,
             t.settings.lbl_ssl_desc,
-            div()
-                .id("ssl-toggle")
-                .px_4()
-                .py_1p5()
-                .rounded_full()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .when(st.ssl_verify, |el| el.bg(theme.primary).text_color(rgb(0xffffff)))
-                .when(!st.ssl_verify, |el| el.bg(theme.muted).text_color(theme.muted_foreground))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.settings.ssl_verify = !app.settings.ssl_verify;
+            Switch::new("ssl-toggle")
+                .checked(st.ssl_verify)
+                .color(theme.success)
+                .accessibility_label(t.settings.lbl_ssl)
+                .on_click(cx.listener(|app, on, _, cx| {
+                    app.settings.ssl_verify = *on;
                     cx.notify();
-                }))
-                .child(
-                    if st.ssl_verify {
-                        t.settings.ssl_on
-                    } else {
-                        t.settings.ssl_off
-                    }
-                    .to_string(),
-                ),
+                })),
         ))
         .child(setting_row(
             t.settings.lbl_timeout,
             t.settings.lbl_timeout_desc,
-            input_w(160., Input::new(&st.timeout).small()),
+            input_w(160., Input::new(&st.timeout)),
         ))
         .child(setting_row(
             t.settings.lbl_cache_ttl,
             t.settings.lbl_cache_ttl_desc,
-            input_w(160., Input::new(&st.ttl).small()),
+            input_w(160., Input::new(&st.ttl)),
         ))
         .child(setting_row(
             t.settings.lbl_token,
@@ -776,21 +762,18 @@ fn general_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
 /// 日志级别下拉（6 档，当前项打勾；写盘成功后热切换当前进程级别）
 fn log_level_dropdown(app: &GuiApp) -> impl IntoElement {
     let current = app.settings.log_level.clone();
-    let menu = DropdownButton::new("log-level-dropdown")
-        .button(
-            Button::new("log-level-btn")
-                .outline()
-                .small()
-                .w(px(180.))
-                .icon(IconName::FileText)
-                .label(level_label(&current)),
-        )
+    Button::new("log-level-btn")
+        .outline()
+        .small()
+        .w(px(160.))
+        .icon(IconName::FileText)
+        .label(level_label(&current))
+        .dropdown_caret(true)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             LOG_LEVELS.iter().fold(menu, |m, lv| {
                 m.menu_with_check(level_label(lv), *lv == current, Box::new(SetLogLevel { level: lv.to_string() }))
             })
-        });
-    div().w(px(220.)).child(menu)
+        })
 }
 
 /// 日志级别展示名（首字母大写；未知值原样展示）

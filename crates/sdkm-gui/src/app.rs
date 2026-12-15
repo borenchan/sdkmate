@@ -1608,12 +1608,12 @@ impl GuiApp {
             Page::Diagnostics => diagnostics::render(self, cx).into_any_element(),
         };
         if self.active == Page::Settings {
+            // 横向内边距由设置页自己加：滚动容器需铺满整宽，滚动条才会落在窗口外缘
             div()
                 .id("content-fixed")
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .px(px(density().page_pad_x()))
                 .py(px(density().page_pad_y()))
                 .child(page)
                 .into_any_element()
