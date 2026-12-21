@@ -7,6 +7,7 @@ use crate::components::{
     SdkTableAction, action_tile, card, card_header, empty_state, filter_chip, fmt_bytes, pager, sdk_table, stat_card,
 };
 use crate::data::SdkListItem;
+use crate::i18n::Lang;
 use crate::prefs::card_pad;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::chart::PieChart;
@@ -66,6 +67,12 @@ impl OverviewState {
             page: 0,
             init_ok: true,
         }
+    }
+
+    /// 语言切换后刷新搜索框占位符
+    pub fn refresh_lang(&mut self, lang: &'static Lang, window: &mut Window, cx: &mut Context<GuiApp>) {
+        self.search
+            .update(cx, |s, cx| s.set_placeholder(lang.overview.search_placeholder, window, cx));
     }
 
     /// 按筛选与关键字过滤（返回 (全量索引, 行) 对，保持索引对齐）

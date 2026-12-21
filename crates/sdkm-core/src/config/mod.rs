@@ -165,18 +165,23 @@ const UNIVERSITY_GH_RELEASE_MIRRORS: &[&str] = &[
 /// 只保留每个 feature 的最新 patch，旧版本 404 由探测自然跳过。
 const TUNA_ADOPTIUM_BASE: &str = "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/";
 
+/// 解析 GitHub 镜像前缀列表（逗号/空白分隔，过滤空项与非法 URL；CLI 与 GUI 共用规则）
+pub fn parse_github_mirrors(raw: &str) -> Vec<String> {
+    raw.split([',', ' ', '\t', '\r', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|s| url::Url::parse(s).is_ok())
+        .map(|s| s.to_string())
+        .collect()
+}
+
 impl NetworkConfig {
-    /// 解析镜像前缀列表（逗号/空白分隔，过滤空项与非法 URL）
+    /// 解析镜像前缀列表
     pub fn github_mirrors(&self) -> Vec<String> {
-        let Some(raw) = self.github_download_mirror.as_deref() else {
-            return Vec::new();
-        };
-        raw.split([',', ' ', '\t', '\r', '\n'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .filter(|s| url::Url::parse(s).is_ok())
-            .map(|s| s.to_string())
-            .collect()
+        self.github_download_mirror
+            .as_deref()
+            .map(parse_github_mirrors)
+            .unwrap_or_default()
     }
 
     /// 是否配置了代理（有代理时直连 GitHub 走代理，通常优于再绕第三方镜像）

@@ -328,6 +328,17 @@ impl GuiApp {
             },
         ));
 
+        // 设置页镜像源输入框：输入变化刷新“添加”按钮可用态，回车添加标签
+        app._subscriptions.push(cx.subscribe_in(
+            &app.settings.mirror_input,
+            window,
+            |app, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => app.settings.add_mirror(window, cx),
+                _ => {}
+            },
+        ));
+
         // 窗口尺寸变化：强制整窗重绘 + 视图重渲染。绕过 gpui-pre 在特定
         // Windows 场景（DPI 切换/最大化还原）下布局停留在旧尺寸、窗口外溢区域
         // 未绘制的问题（症状：元素按旧尺寸排布，右下角透明）
@@ -637,8 +648,8 @@ impl GuiApp {
         )
     }
 
-    /// 切换语言（偏好持久化）
-    pub fn set_lang(&mut self, lang: GuiLang, cx: &mut Context<Self>) {
+    /// 切换语言（偏好持久化；同步刷新常驻输入框占位符与下拉文案）
+    pub fn set_lang(&mut self, lang: GuiLang, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.lang = lang;
         self.lang = Lang::pick(lang);
         crate::prefs::set_lang(lang);
@@ -646,6 +657,12 @@ impl GuiApp {
         if let Some(tray) = &self.tray {
             tray.set_lang(self.lang);
         }
+        // 常驻输入框占位符与项目页下拉文案跟随语言（弹窗内输入框打开时按当前语言创建，无需处理）
+        let t = self.lang;
+        self.overview.refresh_lang(t, window, cx);
+        self.sdk_page.refresh_lang(t, window, cx);
+        self.projects.refresh_lang(t, self.sdk_rows.as_deref(), window, cx);
+        self.settings.refresh_lang(t, window, cx);
         self.prefs.save();
         cx.notify();
     }
@@ -948,6 +965,9 @@ impl GuiApp {
             TaskId::ConfigResetAllSdks => Some(self.lang.settings.toast_reset_all_sdks.to_string()),
             TaskId::ConfigResetSdk { name } => Some(with(self.lang.settings.toast_reset_sdk, &[("{name}", name)])),
             TaskId::SdkSourcesSaveFull { .. } => Some(self.lang.settings.toast_sources_saved.to_string()),
+            // 项目配置：应用/清除共用保存任务，按用户操作区分提示
+            TaskId::ProjectSave { clear: true, .. } => Some(self.lang.projects.pins_cleared.to_string()),
+            TaskId::ProjectSave { .. } => Some(self.lang.projects.pins_saved.to_string()),
             _ => None,
         }
     }
@@ -1142,12 +1162,19 @@ impl GuiApp {
                 }
             }
             GuiEvent::Task {
+                id,
                 outcome: TaskOutcome::ProjectPins { dir, path, pins },
-                ..
             } => {
                 let rows = self.sdk_rows.clone().unwrap_or_default();
                 let none_label = self.lang.projects.pin_none;
+                // 失败兜底带回空 path，仅真实读取成功才提示
+                let loaded = !path.is_empty();
                 self.projects.apply_pins(dir, path, pins, &rows, none_label, window, cx);
+                // 手动读取/选目录后给反馈；启动自动加载不打扰
+                if loaded && matches!(id, TaskId::ProjectLoad { .. }) {
+                    let msg = self.lang.projects.pins_loaded.to_string();
+                    self.notify_success(msg, window, cx);
+                }
             }
             GuiEvent::Task {
                 outcome: TaskOutcome::DirectoryPicked(picked),
@@ -1229,7 +1256,9 @@ impl GuiApp {
                 self.diagnostics.injecting = false;
                 match result {
                     Ok(()) => {
-                        // 注入后重新读取 hook 状态
+                        // 注入成功提示 + 重新读取 hook 状态
+                        let msg = self.lang.diagnostics.hook_injected.to_string();
+                        self.notify_success(msg, window, cx);
                         spawn_task(self.tx.clone(), TaskId::ShellStatus);
                     }
                     Err(e) => self.notify_error(e, window, cx),
@@ -1649,11 +1678,11 @@ impl gpui_kit::Render for GuiApp {
             .bg(theme.background)
             .text_color(theme.foreground)
             // 右上角下拉菜单的动作冒泡到根视图统一处理
-            .on_action(cx.listener(|app, _: &SetLangZh, _, cx| {
-                app.set_lang(GuiLang::Zh, cx);
+            .on_action(cx.listener(|app, _: &SetLangZh, window, cx| {
+                app.set_lang(GuiLang::Zh, window, cx);
             }))
-            .on_action(cx.listener(|app, _: &SetLangEn, _, cx| {
-                app.set_lang(GuiLang::En, cx);
+            .on_action(cx.listener(|app, _: &SetLangEn, window, cx| {
+                app.set_lang(GuiLang::En, window, cx);
             }))
             .on_action(cx.listener(|app, _: &SetThemeSystem, _, cx| {
                 app.set_theme(GuiThemeMode::System, cx);

@@ -9,6 +9,7 @@ use crate::components::{
     sdk_icon, sdk_table, segmented_tabs,
 };
 use crate::data::{RemoteItem, SdkListItem, TaskId};
+use crate::i18n::Lang;
 use crate::prefs::card_pad;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariant;
@@ -99,6 +100,14 @@ impl SdkPageState {
             remote_keyword: String::new(),
             remote_page: 0,
         }
+    }
+
+    /// 语言切换后刷新常驻搜索框占位符
+    pub fn refresh_lang(&mut self, lang: &'static Lang, window: &mut Window, cx: &mut Context<GuiApp>) {
+        self.search
+            .update(cx, |s, cx| s.set_placeholder(lang.sdk.search_placeholder, window, cx));
+        self.remote_search
+            .update(cx, |s, cx| s.set_placeholder(lang.sdk.remote_search_placeholder, window, cx));
     }
 
     /// 应用远程列表结果（当前选中匹配检查在 app.handle_event 完成）

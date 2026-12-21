@@ -73,8 +73,12 @@ pub enum TaskId {
     ConfigSetLogLevel { level: String },
     /// 读取项目 .sdkm.toml（dir 为项目目录）
     ProjectLoad { dir: String },
-    /// 保存项目 .sdkm.toml（pins；空 = 清除全部固定）
-    ProjectSave { dir: String, pins: Vec<(String, String)> },
+    /// 保存项目 .sdkm.toml（pins；clear = 用户点击「清除」，用于区分完成提示）
+    ProjectSave {
+        dir: String,
+        pins: Vec<(String, String)>,
+        clear: bool,
+    },
     /// 进入项目管理页时自动加载（当前工作目录向上找 .sdkm.toml）
     ProjectAutoLoad,
     /// 读取网络设置（设置页表单回填）
@@ -620,7 +624,7 @@ async fn build_task_result(sink: &Arc<dyn sdkm_core::report::EventSink>, id: &Ta
                 pins,
             })
         }
-        TaskId::ProjectSave { dir, pins } => {
+        TaskId::ProjectSave { dir, pins, .. } => {
             let map: std::collections::HashMap<String, String> = pins.into_iter().collect();
             let cfg = sdkm_core::project_config::pins_from_map(map);
             sdkm_core::i18n::with_locale(locale, || {

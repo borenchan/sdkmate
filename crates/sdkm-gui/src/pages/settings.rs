@@ -10,7 +10,9 @@ use crate::app::{
 };
 use crate::components::{BtnSize, BtnVariant, btn, card, empty_state, pager, pill, sdk_icon};
 use crate::data::{SdkSourceEntry, TaskId};
+use crate::i18n::Lang;
 use crate::prefs::{GuiDensity, GuiLang, GuiThemeMode, card_pad, density, set_density};
+use crate::theme::tokens;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -20,6 +22,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use sdkm_core::config::parse_github_mirrors;
 use sdkm_util::builtin::is_builtin_sdk;
 use sdkm_util::logging::LOG_LEVELS;
 
@@ -52,7 +55,10 @@ pub struct SettingsState {
     pub timeout: Entity<InputState>,
     pub ttl: Entity<InputState>,
     pub token: Entity<InputState>,
-    pub mirror: Entity<InputState>,
+    /// GitHub 镜像源草稿标签（保存时按逗号拼接回原字符串配置项）
+    pub mirrors: Vec<String>,
+    /// 新增镜像源输入框
+    pub mirror_input: Entity<InputState>,
     pub ssl_verify: bool,
     /// 表单是否已回填（首次进入时加载）
     pub loaded: bool,
@@ -88,14 +94,35 @@ pub struct SettingsState {
     pub new_bin_dir: Entity<InputState>,
 }
 
+/// 解析镜像源配置串为去重标签列表（与 core 的分隔/URL 校验规则一致）
+fn mirror_tags(raw: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for m in parse_github_mirrors(raw) {
+        if !tags.contains(&m) {
+            tags.push(m);
+        }
+    }
+    tags
+}
+
+/// 把输入草稿中的有效镜像追加进标签列表（忽略非法地址与重复项），返回是否有新增
+fn append_mirrors(existing: &mut Vec<String>, draft: &str) -> bool {
+    let before = existing.len();
+    for m in parse_github_mirrors(draft) {
+        if !existing.contains(&m) {
+            existing.push(m);
+        }
+    }
+    existing.len() > before
+}
+
 impl SettingsState {
     pub fn new(window: &mut Window, cx: &mut Context<GuiApp>, lang: &'static crate::i18n::Lang) -> Self {
         let proxy = cx.new(|cx| InputState::new(window, cx).placeholder(lang.settings.proxy_placeholder));
         let timeout = cx.new(|cx| InputState::new(window, cx));
         let ttl = cx.new(|cx| InputState::new(window, cx));
         let token = cx.new(|cx| InputState::new(window, cx));
-        let mirror =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://gh-proxy.org/, https://gh-proxy.com/"));
+        let mirror_input = cx.new(|cx| InputState::new(window, cx).placeholder(lang.settings.mirror_ph));
         let source_search = cx.new(|cx| InputState::new(window, cx).placeholder("SDK..."));
         let edit_v = cx.new(|cx| InputState::new(window, cx));
         let edit_vfb = cx.new(|cx| InputState::new(window, cx));
@@ -111,7 +138,8 @@ impl SettingsState {
             timeout,
             ttl,
             token,
-            mirror,
+            mirrors: Vec::new(),
+            mirror_input,
             ssl_verify: true,
             loaded: false,
             symlink_dir: String::new(),
@@ -157,11 +185,37 @@ impl SettingsState {
         self.timeout.update(cx, |s, cx| s.set_value(timeout.to_string(), window, cx));
         self.ttl.update(cx, |s, cx| s.set_value(ttl.to_string(), window, cx));
         self.token.update(cx, |s, cx| s.set_value(&token, window, cx));
-        self.mirror.update(cx, |s, cx| s.set_value(&mirror, window, cx));
+        // 与 core 相同的分隔/URL 校验规则拆成去重标签
+        self.mirrors = mirror_tags(&mirror);
         self.ssl_verify = ssl_verify;
         self.symlink_dir = symlink_dir;
         self.log_level = log_level;
         self.loaded = true;
+    }
+
+    /// 添加镜像源标签：忽略空值、非法地址与重复项，有新增时清空输入框
+    pub fn add_mirror(&mut self, window: &mut Window, cx: &mut Context<GuiApp>) {
+        let draft = self.mirror_input.read(cx).value().trim().to_string();
+        if append_mirrors(&mut self.mirrors, &draft) {
+            self.mirror_input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// 输入草稿是否可添加（含至少一个有效且未存在的镜像）
+    pub fn can_add_mirror(&self, cx: &App) -> bool {
+        let value = self.mirror_input.read(cx).value();
+        parse_github_mirrors(value.as_ref()).iter().any(|m| !self.mirrors.contains(m))
+    }
+
+    /// 语言切换后刷新常驻输入框占位符
+    pub fn refresh_lang(&mut self, lang: &'static Lang, window: &mut Window, cx: &mut Context<GuiApp>) {
+        self.proxy
+            .update(cx, |s, cx| s.set_placeholder(lang.settings.proxy_placeholder, window, cx));
+        self.new_name
+            .update(cx, |s, cx| s.set_placeholder(lang.settings.new_name_placeholder, window, cx));
+        self.mirror_input
+            .update(cx, |s, cx| s.set_placeholder(lang.settings.mirror_ph, window, cx));
     }
 
     /// 应用 SDK 源回填：重建草稿列表
@@ -375,7 +429,7 @@ fn setting_chip<F>(
     on: F,
 ) -> impl IntoElement
 where
-    F: Fn(&mut GuiApp, &mut Context<GuiApp>) + 'static,
+    F: Fn(&mut GuiApp, &mut Window, &mut Context<GuiApp>) + 'static,
 {
     let theme = cx.theme();
     div()
@@ -399,7 +453,7 @@ where
                 .text_color(theme.foreground)
                 .hover(|s| s.border_color(theme.sidebar_accent_foreground))
         })
-        .on_click(cx.listener(move |app, _, _, cx| on(app, cx)))
+        .on_click(cx.listener(move |app, _, window, cx| on(app, window, cx)))
         .child(
             h_flex()
                 .gap_1p5()
@@ -474,7 +528,7 @@ fn interface_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                 app.prefs.lang == GuiLang::Zh,
                 None,
                 cx,
-                |app, cx| app.set_lang(GuiLang::Zh, cx),
+                |app, window, cx| app.set_lang(GuiLang::Zh, window, cx),
             ))
             .child(setting_chip(
                 "lang-en",
@@ -482,7 +536,7 @@ fn interface_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                 app.prefs.lang == GuiLang::En,
                 None,
                 cx,
-                |app, cx| app.set_lang(GuiLang::En, cx),
+                |app, window, cx| app.set_lang(GuiLang::En, window, cx),
             )),
     );
 
@@ -497,7 +551,7 @@ fn interface_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                 app.prefs.theme_mode == GuiThemeMode::Light,
                 Some(IconName::Sun),
                 cx,
-                |app, cx| app.set_theme(GuiThemeMode::Light, cx),
+                |app, _, cx| app.set_theme(GuiThemeMode::Light, cx),
             ))
             .child(setting_chip(
                 "theme-dark",
@@ -505,7 +559,7 @@ fn interface_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                 app.prefs.theme_mode == GuiThemeMode::Dark,
                 Some(IconName::Moon),
                 cx,
-                |app, cx| app.set_theme(GuiThemeMode::Dark, cx),
+                |app, _, cx| app.set_theme(GuiThemeMode::Dark, cx),
             ))
             .child(setting_chip(
                 "theme-system",
@@ -513,7 +567,7 @@ fn interface_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                 app.prefs.theme_mode == GuiThemeMode::System,
                 Some(IconName::Monitor),
                 cx,
-                |app, cx| app.set_theme(GuiThemeMode::System, cx),
+                |app, _, cx| app.set_theme(GuiThemeMode::System, cx),
             )),
     );
 
@@ -534,7 +588,7 @@ fn interface_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                 app.prefs.density == GuiDensity::Standard,
                 None,
                 cx,
-                |app, cx| {
+                |app, _, cx| {
                     app.prefs.density = GuiDensity::Standard;
                     set_density(GuiDensity::Standard);
                     app.prefs.save();
@@ -547,7 +601,7 @@ fn interface_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                 app.prefs.density == GuiDensity::Compact,
                 None,
                 cx,
-                |app, cx| {
+                |app, _, cx| {
                     app.prefs.density = GuiDensity::Compact;
                     set_density(GuiDensity::Compact);
                     app.prefs.save();
@@ -640,7 +694,7 @@ fn network_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
         .child(setting_row(
             t.settings.lbl_mirror,
             t.settings.lbl_mirror_desc,
-            input_w(420., Input::new(&st.mirror)),
+            div().w(px(420.)).child(mirror_editor(app, cx)),
         ))
         .child(
             h_flex()
@@ -693,12 +747,14 @@ fn network_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                             Some(IconName::Save),
                             false,
                             false,
-                            cx.listener(|app, _, _, cx| {
+                            cx.listener(|app, _, window, cx| {
+                                // 保存前把输入框里尚未点添加的草稿一并收进标签
+                                app.settings.add_mirror(window, cx);
                                 let proxy = app.settings.proxy.read(cx).value().trim().to_string();
                                 let timeout = app.settings.timeout.read(cx).value().trim().parse::<u32>().unwrap_or(30);
                                 let ttl = app.settings.ttl.read(cx).value().trim().parse::<u32>().unwrap_or(3600);
                                 let token = app.settings.token.read(cx).value().trim().to_string();
-                                let mirror = app.settings.mirror.read(cx).value().trim().to_string();
+                                let mirror = app.settings.mirrors.join(", ");
                                 let ne = |s: String| if s.is_empty() { None } else { Some(s) };
                                 app.dispatch(
                                     TaskId::ConfigSaveNetwork {
@@ -724,6 +780,78 @@ fn network_card(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
         t.settings.grp_network_desc,
         content,
         cx,
+    )
+}
+
+/// GitHub 镜像源标签编辑器：已有镜像显示为可移除标签，下方输入框 + 添加按钮
+fn mirror_editor(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
+    let lang = app.lang;
+    let theme = cx.theme();
+    let tks = tokens(cx);
+    let st = &app.settings;
+
+    let tags: AnyElement = if st.mirrors.is_empty() {
+        div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(lang.settings.mirror_empty.to_string())
+            .into_any_element()
+    } else {
+        h_flex()
+            .flex_wrap()
+            .gap_1p5()
+            .children(st.mirrors.iter().enumerate().map(|(i, m)| {
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .pl_2p5()
+                    .pr_2()
+                    .py_1()
+                    .rounded_full()
+                    .bg(tks.primary_soft_bg)
+                    .border_1()
+                    .border_color(theme.ring)
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tks.primary_soft_fg)
+                    .child(m.clone())
+                    .child(
+                        div()
+                            .id(ElementId::NamedInteger("mirror-tag-x".into(), i as u64))
+                            .cursor_pointer()
+                            .rounded_full()
+                            .hover(|s| s.text_color(theme.danger))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if i < app.settings.mirrors.len() {
+                                    app.settings.mirrors.remove(i);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(Icon::new(IconName::X).with_size(px(13.))),
+                    )
+            }))
+            .into_any_element()
+    };
+
+    // 无可添加的有效镜像时按钮置灰
+    let can_add = st.can_add_mirror(cx);
+
+    v_flex().gap_2().child(tags).child(
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(Input::new(&st.mirror_input).small()))
+            .child(btn(
+                "mirror-add",
+                BtnVariant::Outline,
+                BtnSize::Small,
+                lang.settings.btn_add,
+                Some(IconName::Plus),
+                !can_add,
+                false,
+                cx.listener(|app, _, window, cx| app.settings.add_mirror(window, cx)),
+                cx,
+            )),
     )
 }
 
@@ -1782,4 +1910,35 @@ fn open_remove_confirm(app: &mut GuiApp, window: &mut Window, cx: &mut Context<G
                 }
             })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append_mirrors, mirror_tags};
+
+    #[test]
+    fn mirror_tags_split_trim_dedupe() {
+        assert_eq!(
+            mirror_tags("https://a.example/, https://b.example/  https://a.example/"),
+            vec!["https://a.example/".to_string(), "https://b.example/".to_string()]
+        );
+    }
+
+    #[test]
+    fn mirror_tags_ignore_invalid_urls() {
+        assert!(mirror_tags("not-a-url, ,  ").is_empty());
+        assert_eq!(
+            mirror_tags("not-a-url, https://ok.example/"),
+            vec!["https://ok.example/".to_string()]
+        );
+    }
+
+    #[test]
+    fn append_mirrors_adds_only_new_valid() {
+        let mut tags = vec!["https://a.example/".to_string()];
+        assert!(!append_mirrors(&mut tags, "https://a.example/"));
+        assert!(!append_mirrors(&mut tags, "not-a-url"));
+        assert!(append_mirrors(&mut tags, "https://b.example/, https://a.example/"));
+        assert_eq!(tags, vec!["https://a.example/".to_string(), "https://b.example/".to_string()]);
+    }
 }

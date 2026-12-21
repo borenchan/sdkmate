@@ -6,6 +6,7 @@ use crate::pages::sdk::VersionTab;
 use crate::prefs::density;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -243,12 +244,15 @@ pub fn action_tile(
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    // 悬停提示展示完整标题与说明（超长时界面内以省略号截断）
+    let tip = format!("{label}\n{desc}");
     div()
         .id(id.into())
         .flex()
         .flex_col()
         .flex_1()
         .w_full()
+        .min_w_0()
         .gap_1()
         .p_3()
         .rounded(px(10.))
@@ -258,13 +262,16 @@ pub fn action_tile(
         .hover(|s| s.bg(theme.sidebar_accent).border_color(theme.primary))
         .cursor_pointer()
         .on_click(on_click)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(
             h_flex()
                 .gap_2()
                 .items_center()
+                .min_w_0()
                 .child(
                     h_flex()
                         .size(px(30.))
+                        .flex_shrink_0()
                         .rounded(px(8.))
                         .justify_center()
                         .bg(theme.sidebar_accent)
@@ -272,9 +279,12 @@ pub fn action_tile(
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
+                        .truncate()
                         .child(label.to_string()),
                 ),
         )
@@ -371,12 +381,15 @@ pub fn action_tile_danger(
 ) -> impl IntoElement {
     let theme = cx.theme();
     let tks = crate::theme::tokens(cx);
+    // 悬停提示展示完整标题与说明（超长时界面内以省略号截断）
+    let tip = format!("{label}\n{desc}");
     div()
         .id(id.into())
         .flex()
         .flex_col()
         .flex_1()
         .w_full()
+        .min_w_0()
         .gap_1()
         .p_3()
         .rounded(px(10.))
@@ -386,13 +399,16 @@ pub fn action_tile_danger(
         .hover(|s| s.bg(tks.danger_bg).border_color(theme.danger))
         .cursor_pointer()
         .on_click(on_click)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(
             h_flex()
                 .gap_2()
                 .items_center()
+                .min_w_0()
                 .child(
                     h_flex()
                         .size(px(30.))
+                        .flex_shrink_0()
                         .rounded(px(8.))
                         .justify_center()
                         .bg(tks.danger_bg)
@@ -400,13 +416,23 @@ pub fn action_tile_danger(
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.danger)
+                        .truncate()
                         .child(label.to_string()),
                 ),
         )
-        .child(div().text_xs().text_color(theme.muted_foreground).child(desc.to_string()))
+        .child(
+            div()
+                .min_w_0()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .truncate()
+                .child(desc.to_string()),
+        )
 }
 
 /// 页面级空状态（图标 + 标题 + 描述，垂直居中）
