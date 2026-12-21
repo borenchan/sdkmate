@@ -7,7 +7,8 @@ use crate::app::GuiApp;
 use crate::components::{
     BtnSize, BtnVariant, action_tile, btn, card, card_header, empty_state, kv_row, pager, pill, sdk_icon,
 };
-use crate::data::TaskId;
+use crate::data::{SdkListItem, TaskId};
+use crate::i18n::Lang;
 use crate::prefs::card_pad;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::IndexPath;
@@ -63,6 +64,24 @@ impl ProjectsState {
             search,
             keyword: String::new(),
             page: 0,
+        }
+    }
+
+    /// 语言切换后刷新搜索框占位符与“不固定”下拉文案（保持当前 pin 选择）
+    pub fn refresh_lang(
+        &mut self,
+        lang: &'static Lang,
+        rows: Option<&[SdkListItem]>,
+        window: &mut Window,
+        cx: &mut Context<GuiApp>,
+    ) {
+        self.search
+            .update(cx, |s, cx| s.set_placeholder(lang.projects.search_placeholder, window, cx));
+        if let Some(dir) = self.dir.clone() {
+            let path = self.config_path.clone().unwrap_or_default();
+            // 以当前下拉选择为准重建，避免语言切换丢失尚未保存的修改
+            let current = self.read_pins(cx);
+            self.apply_pins(dir, path, current, rows.unwrap_or(&[]), lang.projects.pin_none, window, cx);
         }
     }
 
@@ -501,7 +520,14 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                             return;
                         };
                         let pins = app.projects.read_pins(cx);
-                        app.dispatch(TaskId::ProjectSave { dir, pins }, cx);
+                        app.dispatch(
+                            TaskId::ProjectSave {
+                                dir,
+                                pins,
+                                clear: false,
+                            },
+                            cx,
+                        );
                     }),
                     cx,
                 ))
@@ -518,7 +544,7 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                     IconName::SquareTerminal,
                     t.projects.qa_copy_cmd,
                     t.projects.qa_copy_desc,
-                    cx.listener(|app, _, _, cx| {
+                    cx.listener(|app, _, window, cx| {
                         // 复制 sdkm use 用法示例：有 pin 用真实命令，没有则给占位示例
                         let dir = app.projects.dir.clone().unwrap_or_default();
                         let pins = app.projects.read_pins(cx);
@@ -532,6 +558,7 @@ pub fn render(app: &GuiApp, cx: &Context<GuiApp>) -> impl IntoElement {
                             lines.extend(pins.iter().map(|(n, v)| format!("sdkm use {n} {v}")));
                         }
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(lines.join("\n")));
+                        app.notify_success(app.lang.projects.toast_copied.to_string(), window, cx);
                     }),
                     cx,
                 )),
@@ -571,6 +598,7 @@ fn open_clear_confirm(app: &mut GuiApp, window: &mut Window, cx: &mut Context<Gu
                         TaskId::ProjectSave {
                             dir: dir.clone(),
                             pins: Vec::new(),
+                            clear: true,
                         },
                     );
                     true
