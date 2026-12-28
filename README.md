@@ -36,7 +36,7 @@
   </p>
 
   <p>
-    <strong>sdkmate (a.k.a. "时代楷模" 👀)</strong> is a <strong>pure-Rust</strong>, cross-platform SDK version manager with a native desktop app built on <a href="https://github.com/zed-industries/zed/tree/main/crates/gpui">GPUI</a>, for full-stack developers. Install and switch between Java, Node.js, Python, Maven, Go, uv, bun, claude-code, cmake ... and 40+ dev tools with one command — <strong>faster, safer, and more hassle-free than nvm / jenv / pyenv / sdkman</strong>.
+    <strong>sdkmate (a.k.a. "时代楷模" 👀)</strong> is a <strong>pure-Rust</strong>, cross-platform SDK version manager with a native desktop app built on <a href="https://github.com/zed-industries/gpui">GPUI</a>, for full-stack developers. Install and switch between Java, Node.js, Python, Maven, Go, uv, bun, claude-code, cmake ... and 40+ dev tools with one command — <strong>faster, safer, and more hassle-free than nvm / jenv / pyenv / sdkman</strong>.
   </p>
   <p>
     <strong>English</strong> ·
@@ -204,7 +204,7 @@ Extract anywhere (preserve the `.sdkm/` directory structure), then cd into `.sdk
 
 ## 🖥️ Desktop App
 
-Don't want to memorize commands? sdkm also ships a simple, easy-to-use GUI, built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) and powered by the same Rust core. The Desktop archive (`sdkm-desktop-*`) includes both `sdkm` and `sdkm-gui`.
+Don't want to memorize commands? sdkm also ships a simple, easy-to-use GUI, built on [GPUI](https://github.com/zed-industries/gpui) and powered by the same Rust core. The Desktop archive (`sdkm-desktop-*`) includes both `sdkm` and `sdkm-gui`.
 
 <p align="center"><sub>Click any screenshot to open the full-size image.</sub></p>
 
@@ -326,7 +326,7 @@ eval "$(sdkm use --shell java 21)"       # Temporary: this terminal only (highes
 | **HTTP client** | reqwest | Cross-platform HTTP |
 | **Terminal output** | crossterm + indicatif | Colored output + progress bars |
 | **Config parsing** | toml (serde) | Human-friendly config format |
-| **Desktop App** | [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) (gpui-kit) | Native, GPU-accelerated desktop UI |
+| **Desktop App** | [GPUI](https://github.com/zed-industries/gpui) (gpui-kit) | Native, GPU-accelerated desktop UI |
 
 ---
 
