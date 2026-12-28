@@ -1,0 +1,81 @@
+name: Auto retry
+
+# 自动重试守护：CI / 发版构建的 job 若因 GitHub 托管 runner 容量不足（macOS arm64 常见）
+# 排队 15 分钟未分配到 runner 被自动取消，本 workflow 检测到后调用 API 重跑失败 job；
+# 真实测试失败（已分配到 runner 后步骤失败）不重试。
+# 注意：workflow_run 只认默认分支上的工作流文件，本文件合入 master 后才生效。
+on:
+  workflow_run:
+    workflows: ["CI", "Release sdkmate"]
+    types: [completed]
+  # 手动入口：验证脚本逻辑 / 运维补跑指定 run
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "目标 workflow run ID"
+        required: true
+      dry_run:
+        description: "只检测不实际重跑"
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    name: Retry on runner starvation
+    runs-on: ubuntu-24.04
+    # 自动触发只在 run 失败/取消时处理；成功 run 直接跳过
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'failure' ||
+      github.event.workflow_run.conclusion == 'cancelled'
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            // 自动重试上限：最多跑 3 次 attempt（初次 + 2 次自动重试），持续拿不到 runner 时停手交给人
+            const MAX_ATTEMPTS = 3;
+            const isAuto = context.eventName === 'workflow_run';
+            const runId = isAuto ? context.payload.workflow_run.id : Number(context.payload.inputs.run_id);
+            const rawDryRun = isAuto ? false : context.payload.inputs.dry_run;
+            const dryRun = rawDryRun === true || rawDryRun === 'true';
+            const { owner, repo } = context.repo;
+
+            const { data: run } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId });
+            core.info(`run #${runId} (${run.name}) attempt=${run.run_attempt} status=${run.status} conclusion=${run.conclusion}`);
+
+            if (!isAuto && run.status !== 'completed') {
+              core.info('run 尚未结束，跳过');
+              return;
+            }
+            if (isAuto && run.run_attempt >= MAX_ATTEMPTS) {
+              core.info(`attempt ${run.run_attempt} >= ${MAX_ATTEMPTS}，停止自动重试`);
+              return;
+            }
+
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              owner,
+              repo,
+              run_id: runId,
+              per_page: 100,
+            });
+            for (const job of jobs) {
+              core.info(`- ${job.name}: ${job.status}/${job.conclusion} runner=${job.runner_name || '(none)'}`);
+            }
+
+            // 判定「等不到 runner」：job 被取消且从未分配到 runner（runner_name 为空）
+            const starved = jobs.filter((job) => job.conclusion === 'cancelled' && !job.runner_name);
+            if (starved.length === 0) {
+              core.info('未检测到 runner 容量导致的取消，不重试');
+              return;
+            }
+            if (dryRun) {
+              core.info(`[dry-run] 将重跑 run #${runId} 的失败 job：${starved.map((job) => job.name).join(', ')}`);
+              return;
+            }
+
+            core.info(`检测到 runner 容量取消（${starved.map((job) => job.name).join(', ')}），触发重跑失败 job`);
+            await github.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: runId });
+            core.info(`已触发 run #${runId} 重跑`);
