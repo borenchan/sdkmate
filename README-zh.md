@@ -36,7 +36,7 @@
   </p>
 
   <p>
-    <strong>sdkm（简称：时代楷模👀）</strong> 是一款 <strong>纯 Rust</strong> 编写的跨平台 SDK 版本管理器，并内置基于 <a href="https://github.com/zed-industries/zed/tree/main/crates/gpui">GPUI</a> 构建的原生桌面应用，专为全栈工程师打造，一键安装与切换 Java、Node.js、Python、Maven、Go、uv、bun、claude-code、cmake ... 等 40+ 开发工具，<strong>比 sdkman/nvm/jenv/pyenv 更快、更安全、更省心</strong>。
+    <strong>sdkm（简称：时代楷模👀）</strong> 是一款 <strong>纯 Rust</strong> 编写的跨平台 SDK 版本管理器，并内置基于 <a href="https://github.com/zed-industries/gpui">GPUI</a> 构建的原生桌面应用，专为全栈工程师打造，一键安装与切换 Java、Node.js、Python、Maven、Go、uv、bun、claude-code、cmake ... 等 40+ 开发工具，<strong>比 sdkman/nvm/jenv/pyenv 更快、更安全、更省心</strong>。
   </p>
   <p>
     <a href="./README.md">English</a> ·
@@ -204,7 +204,7 @@ $env:SDKM_CLI='1'; irm https://raw.githubusercontent.com/borenchan/sdkmate/maste
 
 ## 🖥️ 桌面应用
 
-不想记命令？sdkm 还提供了一套简单易用的 GUI 页面，基于 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) 构建，与 CLI 共用同一套 Rust 核心。下载 Desktop 包（`sdkm-desktop-*`）即可同时获得 `sdkm` 和 `sdkm-gui`。
+不想记命令？sdkm 还提供了一套简单易用的 GUI 页面，基于 [GPUI](https://github.com/zed-industries/gpui) 构建，与 CLI 共用同一套 Rust 核心。下载 Desktop 包（`sdkm-desktop-*`）即可同时获得 `sdkm` 和 `sdkm-gui`。
 
 <p align="center"><sub>点击任意截图可查看大图。</sub></p>
 
@@ -326,7 +326,7 @@ eval "$(sdkm use --shell java 21)"       # 临时：仅当前终端（优先级�
 | **HTTP 客户端** | reqwest | 跨平台 HTTP 请求 |
 | **终端输出** | crossterm + indicatif | 彩色终端输出 + 进度条 |
 | **配置解析** | toml (serde) | 人性化配置文件格式 |
-| **桌面应用** | [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) (gpui-kit) | 原生、GPU 加速的桌面 UI |
+| **桌面应用** | [GPUI](https://github.com/zed-industries/gpui) (gpui-kit) | 原生、GPU 加速的桌面 UI |
 
 ---
 
